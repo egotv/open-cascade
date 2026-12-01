@@ -97,11 +97,13 @@ DEFAULTS = {
 }
 CHOICES = {"STT_PROVIDER": ("deepgram", "openai", "openai-compatible"),
            "TTS_PROVIDER": ("cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form")}
+KEYS = {"deepgram": "DEEPGRAM_API_KEY", "openai": "OPENAI_API_KEY", "cartesia": "CARTESIA_API_KEY",
+        "elevenlabs": "ELEVEN_API_KEY"}
 FLAGS = ("SPEECH_SECTION", "SIZE_NOTE", "HELLO_NOTE", "GOODBYE_NOTE", "BAD_NEWS_NOTE")
 
 
 def config(env):
-    """env (os.environ) -> settings, with defaults; unknown provider names fail here, at start."""
+    """env (os.environ) -> settings, with defaults. Unknown providers, missing keys and bad JSON fail here, at start."""
     cfg = {k: (env.get(k) or "").strip() or v for k, v in DEFAULTS.items()}
     for k, ok in CHOICES.items():
         if cfg[k] not in ok:
@@ -109,10 +111,16 @@ def config(env):
     for k in ("STT", "TTS"):
         if cfg[f"{k}_PROVIDER"] == "openai-compatible" and not cfg[f"{k}_BASE_URL"]:
             raise ValueError(f"{k}_PROVIDER=openai-compatible needs {k}_BASE_URL")
+        key = KEYS.get(cfg[f"{k}_PROVIDER"])
+        if key and not (env.get(key) or "").strip():
+            raise ValueError(f"{k}_PROVIDER={cfg[f'{k}_PROVIDER']} needs {key} (set it in .env)")
     for k in FLAGS:
         cfg[k] = cfg[k] == "1"
     cfg["MODEL_TEMPERATURE"] = float(cfg["MODEL_TEMPERATURE"])
-    cfg["MODEL_EXTRA_BODY"] = json.loads(cfg["MODEL_EXTRA_BODY"])
+    try:
+        cfg["MODEL_EXTRA_BODY"] = json.loads(cfg["MODEL_EXTRA_BODY"])
+    except ValueError as e:
+        raise ValueError(f"MODEL_EXTRA_BODY is not valid JSON: {e}") from None
     cfg["TTS_SAMPLE_RATE"] = int(cfg["TTS_SAMPLE_RATE"])
     cfg["SILENCE_NUDGE_S"] = float(cfg["SILENCE_NUDGE_S"])
     cfg["SILENCE_NUDGE_MAX"] = int(cfg["SILENCE_NUDGE_MAX"])

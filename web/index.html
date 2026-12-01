@@ -21,26 +21,29 @@ button.onclick = async () => {
   if (room) { await room.disconnect(); return; }
   button.disabled = true;
   status.textContent = "Connecting...";
+  const attempt = new LivekitClient.Room();
   try {
     const { url, token } = await (await fetch("/token")).json();
-    room = new LivekitClient.Room();
-    room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
+    attempt.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
       if (track.kind === "audio") document.body.appendChild(track.attach());
     });
-    room.on(LivekitClient.RoomEvent.Disconnected, () => {
+    attempt.on(LivekitClient.RoomEvent.Disconnected, () => {
+      if (room !== attempt) return;
       room = null;
       button.textContent = "Call"; button.className = "";
       status.textContent = "Call ended.";
       document.querySelectorAll("audio").forEach((a) => a.remove());
     });
-    await room.connect(url, token);
-    await room.localParticipant.setMicrophoneEnabled(true);
+    await attempt.connect(url, token);
+    await attempt.localParticipant.setMicrophoneEnabled(true);
+    room = attempt;
     button.textContent = "Hang up"; button.className = "on";
     status.textContent = "On the call. Waiting for the agent to say hello...";
-    room.on(LivekitClient.RoomEvent.ParticipantConnected, () => { status.textContent = "On the call."; });
+    attempt.on(LivekitClient.RoomEvent.ParticipantConnected, () => { status.textContent = "On the call."; });
   } catch (e) {
-    status.textContent = "Could not connect: " + e.message;
-    room = null;
+    await attempt.disconnect();  // a room that connected but got no microphone is left, not kept running
+    document.querySelectorAll("audio").forEach((a) => a.remove());
+    status.textContent = "Could not start the call: " + e.message;
   }
   button.disabled = false;
 };

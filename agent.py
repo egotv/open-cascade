@@ -5,8 +5,8 @@ import os
 
 import aiohttp
 from dotenv import load_dotenv
-from livekit.agents import (DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, APIConnectionError, JobContext, JobProcess,
-                            WorkerOptions, cli, inference, llm, tts, utils)
+from livekit.agents import (DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, APIConnectionError, APIStatusError, APITimeoutError,
+                            JobContext, JobProcess, WorkerOptions, cli, inference, llm, tts, utils)
 from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
 
 from kit.helpers import HELLO, config, nudge, system_prompt, turn_note
@@ -14,13 +14,14 @@ from kit.helpers import HELLO, config, nudge, system_prompt, turn_note
 load_dotenv()
 CFG = config(os.environ)
 log = logging.getLogger("open-cascade")
+SENTENCE_TIMEOUT_S = 30  # your own TTS server: one sentence's audio within this, or the sentence fails
 
 
 def _set(**kw):  # only the settings given in .env; the plugin's own default otherwise
     return {k: v for k, v in kw.items() if v}
 
 
-def speech_request(cfg, text):
+def speech_request(cfg, text, timeout):
     """Add your own TTS here: the HTTP request for one sentence to a server at TTS_BASE_URL.
     TTS_FORM=json: OpenAI's /v1/audio/speech body, raw PCM back. TTS_FORM=form: multipart `text` and `voice`.
     The reply is played as WAV if the server says audio/wav, else as 16-bit mono PCM at TTS_SAMPLE_RATE."""
@@ -28,9 +29,9 @@ def speech_request(cfg, text):
     headers = {"Authorization": f"Bearer {cfg['TTS_API_KEY']}"} if cfg["TTS_API_KEY"] else {}
     if cfg["TTS_FORM"] == "form":
         body = aiohttp.FormData({"text": text, "voice": cfg["TTS_VOICE"]}, default_to_multipart=True)
-        return utils.http_context.http_session().post(url, data=body, headers=headers)
+        return utils.http_context.http_session().post(url, data=body, headers=headers, timeout=timeout)
     body = {"model": cfg["TTS_MODEL"], "input": text, "voice": cfg["TTS_VOICE"], "response_format": "pcm"}
-    return utils.http_context.http_session().post(url, json=body, headers=headers)
+    return utils.http_context.http_session().post(url, json=body, headers=headers, timeout=timeout)
 
 
 class SpeechServer(tts.TTS):
@@ -44,14 +45,20 @@ class SpeechServer(tts.TTS):
 
 class _Sentence(tts.ChunkedStream):
     async def _run(self, out):
+        timeout = aiohttp.ClientTimeout(total=SENTENCE_TIMEOUT_S, sock_connect=self._conn_options.timeout)
         try:
-            async with speech_request(self._tts.cfg, self.input_text) as r:
-                r.raise_for_status()
+            async with speech_request(self._tts.cfg, self.input_text, timeout) as r:
+                if r.status == 409:  # busy: retried, like a connection error
+                    raise APIConnectionError(f"TTS server busy (409): {await r.text()}")
+                if r.status >= 400:  # LiveKit retries 5xx, 408 and 429, never other 4xx
+                    raise APIStatusError(await r.text(), status_code=r.status)
                 out.initialize(request_id=utils.shortuuid(), sample_rate=self._tts.sample_rate, num_channels=1,
                                mime_type="audio/wav" if "wav" in r.content_type else "audio/pcm")
                 async for chunk in r.content.iter_chunked(4096):
                     out.push(chunk)
                 out.flush()
+        except TimeoutError as e:
+            raise APITimeoutError() from e
         except aiohttp.ClientError as e:
             raise APIConnectionError() from e
 

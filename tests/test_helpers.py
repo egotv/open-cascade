@@ -2,7 +2,8 @@ import logging
 import pytest
 from kit.helpers import BANDS, DEFAULTS, GOODBYE, HELLO, config, nudge, size_note, system_prompt, turn_note
 
-CFG = config({})
+KEYS = {"DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
+CFG = config(KEYS)
 
 
 def test_size_note_is_a_band_and_seeded():
@@ -70,11 +71,28 @@ def test_config():
     assert CFG["STT_PROVIDER"] == "deepgram" and CFG["TTS_PROVIDER"] == "cartesia" and CFG["MODEL_TEMPERATURE"] == 0.9
     assert CFG["MODEL_EXTRA_BODY"] == {"chat_template_kwargs": {"enable_thinking": False}}
     assert CFG["SIZE_NOTE"] and not CFG["BAD_NEWS_NOTE"]
-    assert config({"TTS_PROVIDER": "elevenlabs", "SIZE_NOTE": "0"})["TTS_PROVIDER"] == "elevenlabs"
+    assert config({**KEYS, "TTS_PROVIDER": "elevenlabs", "ELEVEN_API_KEY": "k"})["TTS_PROVIDER"] == "elevenlabs"
     with pytest.raises(ValueError, match="TTS_PROVIDER='acme'"):
-        config({"TTS_PROVIDER": "acme"})
+        config({**KEYS, "TTS_PROVIDER": "acme"})
     with pytest.raises(ValueError, match="needs STT_BASE_URL"):
-        config({"STT_PROVIDER": "openai-compatible"})
+        config({**KEYS, "STT_PROVIDER": "openai-compatible"})
+    assert config({"CARTESIA_API_KEY": "k", "STT_PROVIDER": "openai-compatible", "STT_BASE_URL": "http://x/v1"})
+
+
+@pytest.mark.parametrize("env, missing", [
+    ({}, "DEEPGRAM_API_KEY"),
+    ({"DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": " "}, "CARTESIA_API_KEY"),
+    ({**KEYS, "TTS_PROVIDER": "elevenlabs"}, "ELEVEN_API_KEY"),
+    ({**KEYS, "STT_PROVIDER": "openai"}, "OPENAI_API_KEY"),
+])
+def test_missing_key_fails_at_start(env, missing):
+    with pytest.raises(ValueError, match=f"needs {missing}"):
+        config(env)
+
+
+def test_bad_extra_body_names_the_setting():
+    with pytest.raises(ValueError, match="MODEL_EXTRA_BODY is not valid JSON"):
+        config({**KEYS, "MODEL_EXTRA_BODY": "{chat_template_kwargs: 1}"})
 
 
 def test_env_example_lists_every_setting():

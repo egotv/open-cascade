@@ -2,6 +2,10 @@
 
 A small voice server. You call it from a browser and talk with a call model served at any OpenAI-compatible endpoint. Speech to text, the voice, the model host and the room server are all plug-ins chosen in `.env`. You bring your own accounts and licences for each.
 
+The call model's weights are not published yet (see MODEL_WEIGHTS). Until they are, point `MODEL_BASE_URL` at any OpenAI-compatible chat model, and set `MODEL_EXTRA_BODY={}` if it rejects unknown fields.
+
+Both quick starts run everything on one computer and you call from a browser on that same computer.
+
 ```
 browser (mic, speaker)
    |  WebRTC
@@ -14,13 +18,12 @@ agent.py:  VAD -> turn detector -> speech to text -> the model (/v1/chat/complet
 ## Quick start with docker
 
 1. `cp .env.example .env`
-2. In `.env`, set `MODEL_BASE_URL` (see "Getting a model endpoint"), `DEEPGRAM_API_KEY` and `CARTESIA_API_KEY` (or pick other providers).
-   A model server on the same machine is `http://host.docker.internal:<port>/v1` from inside docker.
+2. In `.env`, set `MODEL_BASE_URL` (see "Getting a model endpoint"), `DEEPGRAM_API_KEY` and `CARTESIA_API_KEY` (or pick other providers; the agent stops at start if the chosen provider's key is missing).
+   A model server on the same computer is `http://host.docker.internal:<port>/v1` from inside docker. On Linux, that server must listen on an address the container can reach, not only `127.0.0.1`.
 3. `docker compose up`
 4. Open http://localhost:8080 and press Call. Headphones help.
 
-This runs three containers: `livekit` (a dev room server with the keys from `.env`), `agent`, and `web` (the page and its token).
-To call from another machine, set `LIVEKIT_NODE_IP` to this machine's address and `LIVEKIT_PUBLIC_URL=ws://<address>:7880` in `.env`. Browsers allow the microphone only on `localhost` or `https`.
+This runs three containers from one image: `livekit` (a dev room server with the keys from `.env`), `agent`, and `web` (the page and its token).
 
 ## Quick start without docker
 
@@ -33,9 +36,16 @@ You need [uv](https://docs.astral.sh/uv/) and `livekit-server` (`brew install li
 5. Terminal 3: `uv run web/server.py`
 6. Open http://127.0.0.1:8080 and press Call.
 
+The web server prints an `InsecureKeyLengthWarning` for each token: that is the short dev secret `secret`, and it is fine on your own computer. Nothing needs `download-files`: the voice detector and the turn detector ship inside the installed packages.
+
+## Calling from another computer
+
+A browser gives a page the microphone only on `localhost` or over HTTPS, and an HTTPS page can only reach the room server over WSS. So a call from another computer needs the page on HTTPS and the room server on WSS (a TLS proxy in front of both, plus the room server's media ports reachable, `LIVEKIT_NODE_IP` for the docker one). The simpler way: LiveKit Cloud (below) and the page behind an HTTPS proxy.
+The page's `/token` hands a room token to anyone who can reach it, which spends your model, speech-to-text and voice accounts. It listens on this computer only (`WEB_HOST=127.0.0.1`; docker publishes it on `127.0.0.1:8080`). Put authentication in front of it before you open it to anyone else.
+
 ## LiveKit Cloud instead of a local room server
 
-Create a project at https://cloud.livekit.io. Put its URL (`wss://<project>.livekit.cloud`), API key and secret in `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`. Then skip the room server: without docker, run steps 4 and 5 only; with docker, run `docker compose up agent web` and set `LIVEKIT_PUBLIC_URL` to the same `wss://` URL.
+Create a project at https://cloud.livekit.io. Put its URL (`wss://<project>.livekit.cloud`), API key and secret in `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`. Then skip the room server: without docker, run steps 4 and 5 only. With docker, also set `AGENT_LIVEKIT_URL` and `LIVEKIT_PUBLIC_URL` to the same `wss://` URL, and run `docker compose up --no-deps agent web` (no local room server).
 
 ## Choosing providers
 
@@ -63,7 +73,14 @@ A voice provider with its own LiveKit plugin: install the plugin and add two lin
 The agent talks to any OpenAI-compatible `/v1/chat/completions`. Set `MODEL_BASE_URL`, `MODEL_API_KEY` and `MODEL_NAME`. Temperature is 0.9. `MODEL_EXTRA_BODY` is added to every request; its default turns off Gemma 4's thinking (`chat_template_kwargs`), which vLLM and mlx_lm.server both accept.
 
 - **vLLM (NVIDIA):** `sh serve/vllm.sh <adapter folder>` serves `google/gemma-4-31B-it` with the call adapter as model `call` on port 8000. Then `MODEL_BASE_URL=http://<host>:8000/v1`, `MODEL_NAME=call`. The script's header says how to fit one GPU.
-- **MLX (Apple Silicon):** merge the adapter into the base and convert it with mlx-lm, then `sh serve/mlx/start.sh <model folder>` serves it on port 8201. `serve/mlx/mlxserve.py` is mlx_lm.server with its prompt cache patched: each turn ends with a note after the caller's line, and stock mlx_lm.server then re-reads the whole prompt every turn.
+- **MLX (Apple Silicon):** from the repo root:
+  ```sh
+  python3 -m venv venv && venv/bin/pip install mlx-lm==0.32.2
+  venv/bin/mlx_lm.convert --hf-path google/gemma-4-31B-it --mlx-path models/gemma-4-31b-mlx
+  venv/bin/mlx_lm.fuse --model models/gemma-4-31b-mlx --adapter-path <adapter folder> --save-path models/call-mlx
+  sh serve/mlx/start.sh models/call-mlx        # http://127.0.0.1:8201/v1
+  ```
+  Then `MODEL_BASE_URL=http://127.0.0.1:8201/v1` and `MODEL_NAME=default_model` (mlx_lm.server's name for the `--model` folder; any other name is loaded as a model of that name). `mlx_lm.fuse` takes an MLX adapter folder (`adapter_config.json` + `adapters.safetensors`); the published adapter's format is stated when it is out. Add `-q --q-bits 6` (or 4) to `mlx_lm.convert` for a smaller model. `serve/mlx/mlxserve.py` is mlx_lm.server with its prompt cache patched: each turn ends with a note after the caller's line, and stock mlx_lm.server then re-reads the whole prompt every turn.
 - **Anything else** that speaks the OpenAI chat API: point `MODEL_BASE_URL` at it. Set `MODEL_EXTRA_BODY={}` if it rejects unknown fields.
 
 ## MODEL_WEIGHTS

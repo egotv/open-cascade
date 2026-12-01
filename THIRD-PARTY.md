@@ -8,7 +8,7 @@ This repo's own code is Apache-2.0 (`LICENSE`). It installs, downloads or calls 
 |---|---|---|
 | livekit-agents, livekit-api, livekit (Python) | Apache-2.0 | |
 | livekit-plugins-silero, -openai, -deepgram, -cartesia, -elevenlabs | Apache-2.0 (code) | The hosted services they call need your own account and terms |
-| Silero VAD model | MIT | Ships inside the livekit-plugins-silero wheel |
+| Silero VAD model | MIT, Copyright (c) 2020-present Silero Team | Ships inside the livekit-plugins-silero wheel, which carries no licence file for it: include Silero's MIT notice when you redistribute an image |
 | livekit-local-inference (code) | Apache-2.0 | Runs the turn detector and VAD on your machine |
 | LiveKit turn-detector model (`v1-mini`, inside livekit-local-inference) | LiveKit Model License | The package declares `Apache-2.0 AND LicenseRef-LiveKit-Model` and ships `MODEL_LICENSE`. Use it only with LiveKit Agents, never on its own or with another framework, and do not train other models on it or its outputs |
 | livekit-server (docker image `livekit/livekit-server`) | Apache-2.0 | |

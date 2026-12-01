@@ -12,7 +12,30 @@ usage: python mlxserve.py <mlx_lm.server args>      (see start.sh)
    past 1,024 tokens re-reads its whole history every turn.
 4. The store evicts finished replies first, then turns, the system prompt last, and a stored system segment is not dropped
    when a longer entry that starts with it is stored.
-Memory: MLX keeps freed buffers in a cache whose default limit is most of the machine's memory; capped at 2 GB here."""
+Memory: MLX keeps freed buffers in a cache whose default limit is most of the machine's memory; capped at 2 GB here.
+
+mlx-lm notice (the patches edit mlx_lm.server's own source at run time):
+MIT License
+
+Copyright (c) 2023 Apple Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
 import inspect, sys, textwrap
 import mlx.core as mx
 import mlx_lm.server as s
@@ -21,7 +44,7 @@ mx.set_cache_limit(2 * 1024**3)
 
 src = textwrap.dedent(inspect.getsource(s.ResponseGenerator._tokenize))
 old = 'if messages[-1]["role"] != "user" or vision is not None:'
-assert src.count(old) == 1, "mlx-lm changed; re-check this patch"  # ponytail: source patch pinned to mlx-lm 0.32.2
+assert src.count(old) == 1, "mlx-lm changed; re-check this patch"  # source patch pinned to mlx-lm 0.32.2
 ns = {}
 old2 = "num_system += 1"
 assert src.count(old2) == 1, "mlx-lm changed; re-check this patch"

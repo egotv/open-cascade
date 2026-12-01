@@ -1,25 +1,30 @@
-# docker compose up  ->  open http://localhost:8080 and press Call. Settings come from .env.
+# docker compose up  ->  open http://localhost:8080 on this computer and press Call. Settings come from .env.
+# LiveKit Cloud instead of the local room server: set AGENT_LIVEKIT_URL and LIVEKIT_PUBLIC_URL to your wss:// URL
+# in .env, then: docker compose up --no-deps agent web
 services:
   livekit:
     image: livekit/livekit-server:v1.13
-    # --node-ip: the address the browser reaches the media ports on; set LIVEKIT_NODE_IP for another machine
+    # --node-ip: the address the browser reaches the media ports on
     command: --dev --bind 0.0.0.0 --node-ip ${LIVEKIT_NODE_IP:-127.0.0.1} --udp-port 7882
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-devkey}: ${LIVEKIT_API_SECRET:-secret}"
     ports: ["7880:7880", "7881:7881", "7882:7882/udp"]
   agent:
+    image: open-cascade
     build: .
     env_file: .env
     environment:
-      LIVEKIT_URL: ws://livekit:7880
+      LIVEKIT_URL: ${AGENT_LIVEKIT_URL:-ws://livekit:7880}
     # a model server on this machine is http://host.docker.internal:<port>/v1 from inside the container
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on: [livekit]
   web:
-    build: .
+    image: open-cascade
     command: ["uv", "run", "--no-dev", "web/server.py"]
     env_file: .env
     environment:
       LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}
+      WEB_HOST: 0.0.0.0
       WEB_PORT: "8080"
-    ports: ["8080:8080"]
+    # published on this computer only: /token hands out room tokens to anyone who can reach it
+    ports: ["127.0.0.1:8080:8080"]
