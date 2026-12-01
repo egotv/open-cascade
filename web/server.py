@@ -1,6 +1,6 @@
 """The call page and its token: GET / -> index.html, POST /token {"prompt"} -> {"url", "token"} for a new room.
 The prompt rides in the token as the caller's metadata; the agent joins every new room by itself (automatic dispatch)
-and reads it. The prompt is never logged. Run: uv run web/server.py"""
+and reads it. This server and the agent log only the prompt's length. Run: uv run web/server.py"""
 import json, os, sys, uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,7 +27,10 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path != "/token":
             return self.send_error(404)
         try:
-            prompt = str(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}").get("prompt", ""))
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 <= size <= 12 * MAX_PROMPT + 1024:  # room for JSON escapes of MAX_PROMPT characters
+                return self.send_error(413, f"body is {size} bytes")
+            prompt = str(json.loads(self.rfile.read(size) or "{}").get("prompt", ""))
         except (ValueError, AttributeError):
             return self.send_error(400, "body must be JSON: {\"prompt\": \"...\"}")
         if len(prompt) > MAX_PROMPT:

@@ -9,9 +9,9 @@ from pathlib import Path
 KIT = Path(__file__).parent
 
 BANDS = {
-    'bare': "This turn: just react, one to three words, the way a friend does on the phone. No question.",
-    'short': "This turn: one short spoken sentence, about five to ten words, your own reaction or take. No question unless you need one.",
-    'mid': "This turn: two or three spoken sentences, about twelve to twenty-five words, joined with and, so, but; your own take first.",
+    'bare': "This turn: just react, one to three words. No question.",
+    'short': "This turn: one short spoken sentence, about five to ten words. No question unless you need one.",
+    'mid': "This turn: two or three spoken sentences, about twelve to twenty-five words, joined with and, so, but.",
     'long': ("This turn: they asked for it, so give it: thirty to forty spoken words, a little run of thought, joined with and, so, but, "
              "the way people talk when they get going. One point, no list."),
 }

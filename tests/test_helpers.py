@@ -1,6 +1,7 @@
 import logging
+import re
 import pytest
-from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, NEUTRAL_PROMPT, NEXT_WORD, SPOKEN, config, nudge,
+from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, HELLO, NEUTRAL_PROMPT, NEXT_WORD, SPOKEN, config, nudge,
                          size_note, system_prompt, turn_note)
 
 KEYS = {"DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
@@ -129,3 +130,8 @@ def test_env_example_lists_every_setting():
     from pathlib import Path
     text = (Path(__file__).parent.parent / ".env.example").read_text()
     assert all(f"\n{k}=" in text for k in DEFAULTS)
+
+
+def test_default_notes_carry_no_persona():
+    for text in (*BANDS.values(), HELLO, GOODBYE, SPOKEN, NEXT_WORD, CHECK_IN, GIVE_UP, NEUTRAL_PROMPT):
+        assert not re.search(r"\bfriend|your own (?:take|reaction)", text), text
