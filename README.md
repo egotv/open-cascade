@@ -91,7 +91,7 @@ Hugging Face repo: to be published.
 
 ## Your prompt and what the engine adds
 
-The prompt you paste on the page (up to 8000 characters) is the whole persona. It travels in the caller's room token, and the engine logs only its length (LiveKit's own `LK_OPENAI_DEBUG=1` logs the whole chat, prompt included, if you turn it on). With no prompt, the agent uses `PROMPT_FILE`, and with no file, one neutral line: "You are a helpful voice assistant on a phone call."
+The prompt you paste on the page (up to 8000 characters) is the whole persona. It travels in the caller's room token, and the engine logs only its length (LiveKit's own `LK_OPENAI_DEBUG=1` logs the whole chat, prompt included, if you turn it on). `livekit-server --dev` logs at debug level, and its log prints each caller's token grants, prompt included. With no prompt, the agent uses `PROMPT_FILE`, and with no file, one neutral line: "You are a helpful voice assistant on a phone call."
 
 On top of it the engine adds only what a voice call needs. The text of each is in `kit/helpers.py`; each has a switch in `.env`.
 
