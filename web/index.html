@@ -23,7 +23,7 @@ button.onclick = async () => {
   status.textContent = "Connecting...";
   const attempt = new LivekitClient.Room();
   try {
-    const { url, token } = await (await fetch("/token")).json();
+    const { url, token } = await (await fetch("/token?hour=" + new Date().getHours())).json();
     attempt.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
       if (track.kind === "audio") document.body.appendChild(track.attach());
     });

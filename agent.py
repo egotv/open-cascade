@@ -9,7 +9,7 @@ from livekit.agents import (DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, AP
                             JobContext, JobProcess, WorkerOptions, cli, inference, llm, tts, utils)
 from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
 
-from kit.helpers import HELLO, config, nudge, system_prompt, turn_note
+from kit.helpers import config, hello, nudge, system_prompt, turn_note
 
 load_dotenv()
 CFG = config(os.environ)
@@ -116,7 +116,7 @@ async def entrypoint(ctx: JobContext):
         # v1-mini: LiveKit's local end-of-turn model; without it, dev mode asks LiveKit Cloud's hosted one
         # interruption by VAD: the default "adaptive" detector is a LiveKit Cloud service, refused without Cloud keys
         turn_handling={"turn_detection": inference.TurnDetector(version="v1-mini"), "interruption": {"mode": "vad"}},
-        # the caller counts as "away" after this much quiet on both sides: that is when the nudge is asked for
+        # the caller counts as "away" after this much quiet on both sides: that is when a silence prompt is asked for
         user_away_timeout=CFG["SILENCE_NUDGE_S"] or None,
     )
     said = {"n": 0}
@@ -126,11 +126,12 @@ async def entrypoint(ctx: JobContext):
         if ev.new_state == "speaking":
             said["n"] = 0
         elif ev.new_state == "away":
-            nudge(session, said, CFG, log)
+            nudge(session, said, log, hang_up=ctx.delete_room)  # deleting the room ends the call on the page too
 
     await session.start(agent=Call(ctx.room.name), room=ctx.room)
     if CFG["HELLO_NOTE"]:
-        session.generate_reply(instructions=HELLO)
+        hour = (await ctx.wait_for_participant()).attributes.get("hour", "")  # the caller's local hour, from the page
+        session.generate_reply(instructions=hello(int(hour) if hour.isdigit() and int(hour) < 24 else None))
 
 
 if __name__ == "__main__":

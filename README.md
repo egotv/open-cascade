@@ -23,6 +23,8 @@ agent.py:  VAD -> turn detector -> speech to text -> the model (/v1/chat/complet
 3. `docker compose up`
 4. Open http://localhost:8080 and press Call. Headphones help.
 
+The docker path is checked by `docker compose config` and review; it has not been run end to end yet.
+
 This runs three containers from one image: `livekit` (a dev room server with the keys from `.env`), `agent`, and `web` (the page and its token).
 
 ## Quick start without docker
@@ -96,10 +98,10 @@ Hugging Face repo: to be published.
 | `kit/character.md` | `CHARACTER_FILE` | An example character, Juno. Write your own and point `CHARACTER_FILE` at it |
 | `kit/speech.md` | `SPEECH_SECTION=1` | How the character sounds on a call: the speech section the model was trained with, verbatim |
 | size note | `SIZE_NOTE=1` | After each caller line, one note on how long to answer (a seeded draw over four lengths). No note on a goodbye, a hang-up threat, rudeness or a request |
-| hello note | `HELLO_NOTE=1` | The character speaks first |
+| hello note | `HELLO_NOTE=1` | The character speaks first: one of six plain opening moves, drawn per call, and about half the time a morning/afternoon/evening hint from the caller's local hour (the page sends it) |
 | goodbye note | `GOODBYE_NOTE=1` | When the caller says goodbye: say goodbye back, one line |
-| bad-news note | `BAD_NEWS_NOTE=0` | Adds "no laugh, be on their side first" to every size note |
-| silence nudge | `SILENCE_NUDGE_S=8`, `SILENCE_NUDGE_MAX=2` | After that many seconds of quiet, the character asks if they are there; at most that many times until the caller speaks. `0` turns it off |
+| bad-news note | `BAD_NEWS_NOTE=1` | Adds "no laugh, be on their side first" to every size note. A larger stack can first ask the model a one-letter "is this bad news?" question and add the sentence only then; this kit skips that extra request |
+| silence prompts | `SILENCE_NUDGE_S=8` | After that many seconds of quiet: first the model decides whose word is next (carry on in one line, or check they are still with it); if still quiet, it asks if they are there; then it says it cannot hear them, call back, bye, and the call ends. Starts over when the caller speaks. `0` turns it off |
 
 The notes go in as a system message right after the caller's line, for that turn only. They never stay in the history. The text of each note is in `kit/helpers.py`.
 

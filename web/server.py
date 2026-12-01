@@ -1,6 +1,7 @@
 """The call page and its token: GET / -> index.html, GET /token -> {"url", "token"} for a new room.
 The agent joins every new room by itself (automatic dispatch). Run: uv run web/server.py"""
 import json, os, uuid
+from urllib.parse import parse_qs, urlsplit
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -17,10 +18,13 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*a, directory=str(Path(__file__).parent), **kw)
 
     def do_GET(self):
-        if self.path != "/token":
+        path = urlsplit(self.path)
+        if path.path != "/token":
             return super().do_GET() if self.path in ("/", "/index.html") else self.send_error(404)
         room = f"call-{uuid.uuid4().hex[:8]}"
+        hour = parse_qs(path.query).get("hour", [""])[0]  # the caller's local hour, for the hello
         token = (api.AccessToken().with_identity(f"caller-{uuid.uuid4().hex[:6]}")
+                 .with_attributes({"hour": hour} if hour.isdigit() else {})
                  .with_grants(api.VideoGrants(room_join=True, room=room)).to_jwt())
         body = json.dumps({"url": PUBLIC_URL, "token": token}).encode()
         self.send_response(200)
