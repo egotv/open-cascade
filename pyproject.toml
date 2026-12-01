@@ -1,0 +1,20 @@
+[project]
+name = "open-cascade"
+version = "0.1.0"
+description = "A small voice server: browser call -> LiveKit -> STT -> your model -> TTS"
+requires-python = ">=3.11"
+dependencies = [
+    # cartesia, deepgram and elevenlabs are separate packages, not extras of livekit-agents.
+    # The turn detector is livekit.agents.inference.TurnDetector, in livekit-agents itself.
+    "livekit-agents[openai,silero]~=1.8.1",
+    "livekit-plugins-cartesia~=1.8.1",
+    "livekit-plugins-deepgram~=1.8.1",
+    "livekit-plugins-elevenlabs~=1.8.1",
+    "livekit-api>=1.0",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+[tool.pytest.ini_options]
+pythonpath = ["."]

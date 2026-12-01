@@ -1,0 +1,129 @@
+"""The voice agent: a LiveKit room -> VAD + turn detector + STT -> your model (any OpenAI-style /v1) -> TTS -> the room.
+Run: `uv run agent.py dev` (or `start` in production). Every setting is in .env (see .env.example)."""
+import logging
+import os
+
+import aiohttp
+from dotenv import load_dotenv
+from livekit.agents import (DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, APIConnectionError, JobContext, JobProcess,
+                            WorkerOptions, cli, inference, llm, tts, utils)
+from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
+
+from kit.helpers import HELLO, config, nudge, system_prompt, turn_note
+
+load_dotenv()
+CFG = config(os.environ)
+log = logging.getLogger("open-cascade")
+
+
+def _set(**kw):  # only the settings given in .env; the plugin's own default otherwise
+    return {k: v for k, v in kw.items() if v}
+
+
+def speech_request(cfg, text):
+    """Add your own TTS here: the HTTP request for one sentence to a server at TTS_BASE_URL.
+    TTS_FORM=json: OpenAI's /v1/audio/speech body, raw PCM back. TTS_FORM=form: multipart `text` and `voice`.
+    The reply is played as WAV if the server says audio/wav, else as 16-bit mono PCM at TTS_SAMPLE_RATE."""
+    url = cfg["TTS_BASE_URL"].rstrip("/") + "/v1/audio/speech"
+    headers = {"Authorization": f"Bearer {cfg['TTS_API_KEY']}"} if cfg["TTS_API_KEY"] else {}
+    if cfg["TTS_FORM"] == "form":
+        body = aiohttp.FormData({"text": text, "voice": cfg["TTS_VOICE"]}, default_to_multipart=True)
+        return utils.http_context.http_session().post(url, data=body, headers=headers)
+    body = {"model": cfg["TTS_MODEL"], "input": text, "voice": cfg["TTS_VOICE"], "response_format": "pcm"}
+    return utils.http_context.http_session().post(url, json=body, headers=headers)
+
+
+class SpeechServer(tts.TTS):
+    def __init__(self, cfg):
+        super().__init__(capabilities=tts.TTSCapabilities(streaming=False), sample_rate=cfg["TTS_SAMPLE_RATE"], num_channels=1)
+        self.cfg = cfg
+
+    def synthesize(self, text, *, conn_options=DEFAULT_API_CONNECT_OPTIONS):
+        return _Sentence(tts=self, input_text=text, conn_options=conn_options)
+
+
+class _Sentence(tts.ChunkedStream):
+    async def _run(self, out):
+        try:
+            async with speech_request(self._tts.cfg, self.input_text) as r:
+                r.raise_for_status()
+                out.initialize(request_id=utils.shortuuid(), sample_rate=self._tts.sample_rate, num_channels=1,
+                               mime_type="audio/wav" if "wav" in r.content_type else "audio/pcm")
+                async for chunk in r.content.iter_chunked(4096):
+                    out.push(chunk)
+                out.flush()
+        except aiohttp.ClientError as e:
+            raise APIConnectionError() from e
+
+
+def make_stt(cfg):
+    p, model = cfg["STT_PROVIDER"], cfg["STT_MODEL"]
+    if p == "deepgram":
+        return deepgram.STT(**_set(model=model))
+    if p == "openai":
+        return openai.STT(**_set(model=model))
+    return openai.STT(base_url=cfg["STT_BASE_URL"], api_key=cfg["STT_API_KEY"] or "none", model=model or "whisper-1",
+                      use_realtime=False)
+
+
+def make_tts(cfg):
+    p, model, voice = cfg["TTS_PROVIDER"], cfg["TTS_MODEL"], cfg["TTS_VOICE"]
+    if p == "cartesia":
+        return cartesia.TTS(**_set(model=model, voice=voice))
+    if p == "elevenlabs":
+        return elevenlabs.TTS(**_set(model=model, voice_id=voice))
+    if p == "openai":
+        return openai.TTS(**_set(model=model, voice=voice))
+    return SpeechServer(cfg)
+
+
+class Call(Agent):
+    def __init__(self, room):
+        super().__init__(instructions=system_prompt(CFG))
+        self.room = room
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        """Puts this turn's note right after the caller's line, on a copy: the note never stays in the history.
+        No note when a system message already follows the line (the hello, a silence nudge)."""
+        items = chat_ctx.items
+        users = [i for i, item in enumerate(items) if getattr(item, "role", None) == "user"]
+        if users and not any(getattr(item, "role", None) == "system" for item in items[users[-1] + 1:]):
+            note = turn_note(items[users[-1]].text_content, f"{self.room}-{len(users)}", CFG)
+            if note:
+                chat_ctx = chat_ctx.copy()
+                chat_ctx.items.insert(users[-1] + 1, llm.ChatMessage(role="system", content=[note]))
+        return Agent.default.llm_node(self, chat_ctx, tools, model_settings)
+
+
+def prewarm(proc: JobProcess):
+    proc.userdata["vad"] = silero.VAD.load()
+
+
+async def entrypoint(ctx: JobContext):
+    session = AgentSession(
+        stt=make_stt(CFG),
+        llm=openai.LLM(model=CFG["MODEL_NAME"], base_url=CFG["MODEL_BASE_URL"], api_key=CFG["MODEL_API_KEY"],
+                       temperature=CFG["MODEL_TEMPERATURE"], extra_body=CFG["MODEL_EXTRA_BODY"]),
+        tts=make_tts(CFG),
+        vad=ctx.proc.userdata["vad"],
+        # v1-mini: LiveKit's local end-of-turn model; without it, dev mode asks LiveKit Cloud's hosted one
+        turn_handling={"turn_detection": inference.TurnDetector(version="v1-mini")},
+        # the caller counts as "away" after this much quiet on both sides: that is when the nudge is asked for
+        user_away_timeout=CFG["SILENCE_NUDGE_S"] or None,
+    )
+    said = {"n": 0}
+
+    @session.on("user_state_changed")
+    def _on_user(ev):
+        if ev.new_state == "speaking":
+            said["n"] = 0
+        elif ev.new_state == "away":
+            nudge(session, said, CFG, log)
+
+    await session.start(agent=Call(ctx.room.name), room=ctx.room)
+    if CFG["HELLO_NOTE"]:
+        session.generate_reply(instructions=HELLO)
+
+
+if __name__ == "__main__":
+    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, prewarm_fnc=prewarm))
