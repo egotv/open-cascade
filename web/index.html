@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>open-cascade</title>
+<style>
+  body { font: 18px system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #111; color: #eee; }
+  button { font: inherit; padding: 1.2em 3em; border-radius: 3em; border: 0; background: #2a7; color: #fff; cursor: pointer; }
+  button.on { background: #c33; }
+  p { text-align: center; color: #aaa; }
+</style>
+<main>
+  <button id="call">Call</button>
+  <p id="status">Headphones help: the mic hears the speaker otherwise.</p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.0/dist/livekit-client.umd.min.js"></script>
+<script>
+const button = document.getElementById("call"), status = document.getElementById("status");
+let room = null;
+button.onclick = async () => {
+  if (room) { await room.disconnect(); return; }
+  button.disabled = true;
+  status.textContent = "Connecting...";
+  try {
+    const { url, token } = await (await fetch("/token")).json();
+    room = new LivekitClient.Room();
+    room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
+      if (track.kind === "audio") document.body.appendChild(track.attach());
+    });
+    room.on(LivekitClient.RoomEvent.Disconnected, () => {
+      room = null;
+      button.textContent = "Call"; button.className = "";
+      status.textContent = "Call ended.";
+      document.querySelectorAll("audio").forEach((a) => a.remove());
+    });
+    await room.connect(url, token);
+    await room.localParticipant.setMicrophoneEnabled(true);
+    button.textContent = "Hang up"; button.className = "on";
+    status.textContent = "On the call. Waiting for the agent to say hello...";
+    room.on(LivekitClient.RoomEvent.ParticipantConnected, () => { status.textContent = "On the call."; });
+  } catch (e) {
+    status.textContent = "Could not connect: " + e.message;
+    room = null;
+  }
+  button.disabled = false;
+};
+</script>
+</html>
