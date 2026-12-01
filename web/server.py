@@ -24,7 +24,7 @@ class Handler(SimpleHTTPRequestHandler):
         room = f"call-{uuid.uuid4().hex[:8]}"
         hour = parse_qs(path.query).get("hour", [""])[0]  # the caller's local hour, for the hello
         token = (api.AccessToken().with_identity(f"caller-{uuid.uuid4().hex[:6]}")
-                 .with_attributes({"hour": hour} if hour.isdigit() else {})
+                 .with_attributes({"hour": hour} if hour in map(str, range(24)) else {})
                  .with_grants(api.VideoGrants(room_join=True, room=room)).to_jwt())
         body = json.dumps({"url": PUBLIC_URL, "token": token}).encode()
         self.send_response(200)

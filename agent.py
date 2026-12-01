@@ -1,5 +1,6 @@
 """The voice agent: a LiveKit room -> VAD + turn detector + STT -> your model (any OpenAI-style /v1) -> TTS -> the room.
 Run: `uv run agent.py dev` (or `start` in production). Every setting is in .env (see .env.example)."""
+import asyncio
 import logging
 import os
 
@@ -126,12 +127,13 @@ async def entrypoint(ctx: JobContext):
         if ev.new_state == "speaking":
             said["n"] = 0
         elif ev.new_state == "away":
-            nudge(session, said, log, hang_up=ctx.delete_room)  # deleting the room ends the call on the page too
+            # 1 s after the goodbye has played, so its tail reaches the caller; deleting the room ends the call on the page too
+            nudge(session, said, log, hang_up=lambda: asyncio.get_running_loop().call_later(1.0, ctx.delete_room))
 
     await session.start(agent=Call(ctx.room.name), room=ctx.room)
     if CFG["HELLO_NOTE"]:
         hour = (await ctx.wait_for_participant()).attributes.get("hour", "")  # the caller's local hour, from the page
-        session.generate_reply(instructions=hello(int(hour) if hour.isdigit() and int(hour) < 24 else None))
+        session.generate_reply(instructions=hello(int(hour) if hour in map(str, range(24)) else None))
 
 
 if __name__ == "__main__":
