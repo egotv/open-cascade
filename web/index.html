@@ -5,11 +5,16 @@
 <title>open-cascade</title>
 <style>
   body { font: 18px system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #111; color: #eee; }
+  textarea { font: 15px/1.4 system-ui, sans-serif; width: min(36em, 90vw); height: 10em; margin-bottom: 1.5em; padding: .8em;
+             background: #1b1b1b; color: #eee; border: 1px solid #333; border-radius: .5em; box-sizing: border-box; }
+  main { display: flex; flex-direction: column; align-items: center; }
   button { font: inherit; padding: 1.2em 3em; border-radius: 3em; border: 0; background: #2a7; color: #fff; cursor: pointer; }
   button.on { background: #c33; }
   p { text-align: center; color: #aaa; }
 </style>
 <main>
+  <textarea id="prompt" maxlength="8000" aria-label="System prompt"
+            placeholder="Your prompt, e.g.: You are a calm travel agent who helps people plan weekend trips."></textarea>
   <button id="call">Call</button>
   <p id="status">Headphones help: the mic hears the speaker otherwise.</p>
 </main>
@@ -23,7 +28,10 @@ button.onclick = async () => {
   status.textContent = "Connecting...";
   const attempt = new LivekitClient.Room();
   try {
-    const { url, token } = await (await fetch("/token?hour=" + new Date().getHours())).json();
+    const reply = await fetch("/token", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ prompt: document.getElementById("prompt").value }) });
+    if (!reply.ok) throw new Error(reply.status + " " + reply.statusText);
+    const { url, token } = await reply.json();
     attempt.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
       if (track.kind === "audio") document.body.appendChild(track.attach());
     });

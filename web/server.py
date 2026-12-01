@@ -1,12 +1,15 @@
-"""The call page and its token: GET / -> index.html, GET /token -> {"url", "token"} for a new room.
-The agent joins every new room by itself (automatic dispatch). Run: uv run web/server.py"""
-import json, os, uuid
-from urllib.parse import parse_qs, urlsplit
+"""The call page and its token: GET / -> index.html, POST /token {"prompt"} -> {"url", "token"} for a new room.
+The prompt rides in the token as the caller's metadata; the agent joins every new room by itself (automatic dispatch)
+and reads it. The prompt is never logged. Run: uv run web/server.py"""
+import json, os, sys, uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from dotenv import load_dotenv
 from livekit import api
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from kit.helpers import MAX_PROMPT
 
 load_dotenv()
 # The browser's address for the room server; inside docker LIVEKIT_URL names the container instead.
@@ -18,14 +21,19 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*a, directory=str(Path(__file__).parent), **kw)
 
     def do_GET(self):
-        path = urlsplit(self.path)
-        if path.path != "/token":
-            return super().do_GET() if self.path in ("/", "/index.html") else self.send_error(404)
-        room = f"call-{uuid.uuid4().hex[:8]}"
-        hour = parse_qs(path.query).get("hour", [""])[0]  # the caller's local hour, for the hello
-        token = (api.AccessToken().with_identity(f"caller-{uuid.uuid4().hex[:6]}")
-                 .with_attributes({"hour": hour} if hour in map(str, range(24)) else {})
-                 .with_grants(api.VideoGrants(room_join=True, room=room)).to_jwt())
+        return super().do_GET() if self.path in ("/", "/index.html") else self.send_error(404)
+
+    def do_POST(self):
+        if self.path != "/token":
+            return self.send_error(404)
+        try:
+            prompt = str(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}").get("prompt", ""))
+        except (ValueError, AttributeError):
+            return self.send_error(400, "body must be JSON: {\"prompt\": \"...\"}")
+        if len(prompt) > MAX_PROMPT:
+            return self.send_error(413, f"prompt is {len(prompt)} characters; at most {MAX_PROMPT}")
+        token = (api.AccessToken().with_identity(f"caller-{uuid.uuid4().hex[:6]}").with_metadata(prompt)
+                 .with_grants(api.VideoGrants(room_join=True, room=f"call-{uuid.uuid4().hex[:8]}")).to_jwt())
         body = json.dumps({"url": PUBLIC_URL, "token": token}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

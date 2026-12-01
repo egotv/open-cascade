@@ -10,7 +10,7 @@ from livekit.agents import (DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, AP
                             JobContext, JobProcess, WorkerOptions, cli, inference, llm, tts, utils)
 from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
 
-from kit.helpers import config, hello, nudge, system_prompt, turn_note
+from kit.helpers import HELLO, MAX_PROMPT, config, nudge, system_prompt, turn_note
 
 load_dotenv()
 CFG = config(os.environ)
@@ -86,8 +86,8 @@ def make_tts(cfg):
 
 
 class Call(Agent):
-    def __init__(self, room):
-        super().__init__(instructions=system_prompt(CFG))
+    def __init__(self, room, prompt):
+        super().__init__(instructions=prompt)
         self.room = room
 
     async def llm_node(self, chat_ctx, tools, model_settings):
@@ -130,10 +130,12 @@ async def entrypoint(ctx: JobContext):
             # 1 s after the goodbye has played, so its tail reaches the caller; deleting the room ends the call on the page too
             nudge(session, said, log, hang_up=lambda: asyncio.get_running_loop().call_later(1.0, ctx.delete_room))
 
-    await session.start(agent=Call(ctx.room.name), room=ctx.room)
+    caller = await ctx.wait_for_participant()
+    prompt = system_prompt(caller.metadata[:MAX_PROMPT], CFG)  # the page's prompt rides in the caller's token
+    log.info("prompt: %d characters (%d from the caller)", len(prompt), len(caller.metadata))
+    await session.start(agent=Call(ctx.room.name, prompt), room=ctx.room)
     if CFG["HELLO_NOTE"]:
-        hour = (await ctx.wait_for_participant()).attributes.get("hour", "")  # the caller's local hour, from the page
-        session.generate_reply(instructions=hello(int(hour) if hour in map(str, range(24)) else None))
+        session.generate_reply(instructions=HELLO)
 
 
 if __name__ == "__main__":

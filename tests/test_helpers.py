@@ -1,8 +1,7 @@
 import logging
 import pytest
-import random
-from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, NEXT_WORD, NO_SWEARING, OPENING_MOVES, config,
-                         hello, nudge, size_note, system_prompt, turn_note)
+from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, NEUTRAL_PROMPT, NEXT_WORD, SPOKEN, config, nudge,
+                         size_note, system_prompt, turn_note)
 
 KEYS = {"DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
 CFG = config(KEYS)
@@ -24,25 +23,21 @@ def test_turn_notes():
     assert turn_note("gotta go, bye", "x", CFG) == GOODBYE
     assert turn_note("gotta go, bye", "x", {**CFG, "GOODBYE_NOTE": False}) is None
     assert turn_note("I lost my job", "x", {**CFG, "SIZE_NOTE": False}) is None
-    assert turn_note("I lost my job", "x", CFG).endswith("be on their side first.")  # on by default
-    assert not turn_note("I lost my job", "x", {**CFG, "BAD_NEWS_NOTE": False}).endswith("be on their side first.")
+    assert turn_note("I lost my job", "x", CFG) in BANDS.values()
 
 
-@pytest.mark.parametrize("hour, part", [(8, "morning"), (13, "afternoon"), (20, "evening"), (2, None), (23, None), (None, None)])
-def test_hello(hour, part):
-    texts = [hello(hour, random.Random(i)) for i in range(40)]
-    assert all(sum(m in t for m in OPENING_MOVES) == 1 and NO_SWEARING in t for t in texts)
-    assert len({m for m in OPENING_MOVES for t in texts if m in t}) > 1  # the move is drawn
-    hinted = [t for t in texts if "for them; greet with" in t]
-    if part:
-        assert hinted and len(hinted) < len(texts) and all(f"It's {part} for them" in t for t in hinted)
-    else:
-        assert not hinted
+def test_prompt_order(tmp_path):
+    f = tmp_path / "p.md"
+    f.write_text("You are a tour guide.\n")
+    with_file = {**CFG, "PROMPT_FILE": str(f)}
+    assert system_prompt("You are a chef.", with_file) == "You are a chef.\n\n" + SPOKEN  # the caller's prompt first
+    assert system_prompt("  ", with_file) == "You are a tour guide.\n\n" + SPOKEN  # else PROMPT_FILE
+    assert system_prompt("", CFG) == NEUTRAL_PROMPT + "\n\n" + SPOKEN  # else one neutral line
 
 
-def test_system_prompt_speech_switch():
-    assert "## how you sound" in system_prompt(CFG)
-    assert "## how you sound" not in system_prompt({**CFG, "SPEECH_SECTION": False})
+def test_speech_section_switch():
+    assert "## how you sound" not in system_prompt("x", CFG)  # off by default
+    assert "## how you sound" in system_prompt("x", {**CFG, "SPEECH_SECTION": True})
 
 
 class Handle:
@@ -105,7 +100,7 @@ def test_closing_refusal_is_info(caplog):
 def test_config():
     assert CFG["STT_PROVIDER"] == "deepgram" and CFG["TTS_PROVIDER"] == "cartesia" and CFG["MODEL_TEMPERATURE"] == 0.9
     assert CFG["MODEL_EXTRA_BODY"] == {"chat_template_kwargs": {"enable_thinking": False}}
-    assert CFG["SIZE_NOTE"] and CFG["BAD_NEWS_NOTE"]
+    assert CFG["SIZE_NOTE"] and not CFG["SPEECH_SECTION"] and CFG["PROMPT_FILE"] == ""
     assert config({**KEYS, "TTS_PROVIDER": "elevenlabs", "ELEVEN_API_KEY": "k"})["TTS_PROVIDER"] == "elevenlabs"
     with pytest.raises(ValueError, match="TTS_PROVIDER='acme'"):
         config({**KEYS, "TTS_PROVIDER": "acme"})

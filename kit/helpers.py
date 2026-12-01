@@ -1,8 +1,8 @@
 """The prompt kit's helpers and the config. Pure Python (no LiveKit import), so the tests need nothing installed.
 
 size_note: the reply-length note put after each caller line (BANDS and the seeded band draw). It gives no note when the
-moment has a job: a goodbye, a hang-up threat, rudeness, a request. hello() opens the call, GOODBYE answers a goodbye,
-BAD_NEWS is one sentence added to the size note, and a quiet line gets NEXT_WORD, then CHECK_IN, then GIVE_UP."""
+moment has a job: a goodbye, a hang-up threat, rudeness, a request. HELLO opens the call, GOODBYE answers a goodbye,
+and a quiet line gets NEXT_WORD, then CHECK_IN, then GIVE_UP."""
 import hashlib, json, random, re
 from pathlib import Path
 
@@ -23,23 +23,13 @@ RUDE = re.compile(r"\b(?:shut up|fuck (?:you|off)|you'?re (?:useless|stupid|an i
 REQUEST = re.compile(r"\b(?:book|remind me|text me|call me back|weather|what time|play (?:me|something)|send)\b", re.I)
 QUESTION = re.compile(r"\?|^\s*(?:what|how|why|where|when|who|which|should|do|does|did|is|are|can|could|would|will)\b", re.I)
 
-OPENING_MOVES = (
-    "Plain hello like a friend picking up: hey, and their name if you have it. Then wait.",
-    "A simple, warm hi. One line, then wait. No question.",
-    "Normal friendly hello, then a light how's it going.",
-    "Casual hey, what's up, like a friend answering. Then wait.",
-    "Hey. Short and easy. Then let them talk.",
-    "Hey, easy and natural, the way you'd answer a friend. Then wait.",
-)
-TIME_GREETINGS = (
-    (5, 12, "morning", "good morning or morning"),
-    (12, 17, "afternoon", "afternoon or hey"),
-    (17, 23, "evening", "good evening or evening"),
-)
-NO_SWEARING = "Do not swear in this hello. No fuck, shit, damn, asshole, or hell on pickup."
-NO_EXPECTED_LINES = "Never 'there you go', 'there you are' or 'there he is'; just greet them."
+MAX_PROMPT = 8000  # characters of the caller's prompt the page may send
+NEUTRAL_PROMPT = "You are a helpful voice assistant on a phone call."
+SPOKEN = ("Everything you write is spoken aloud on a phone call: write only the words you would say. No lists, markdown, "
+          "emoji or stage directions. Write numbers and times the way you would say them.")
+HELLO = ("The caller just connected and nothing has been said yet. Greet them in one short line, as your prompt says you "
+         "are; do not offer a list of what you can do.")
 GOODBYE = "They asked to end the call. Say goodbye in one short line, your own words. Nothing else."
-BAD_NEWS = "If they just told you something that went wrong for them: no laugh this turn, be on their side first."
 NEXT_WORD = (
     "It has gone quiet for a few seconds since your last line. Read the conversation and decide whose word is next. "
     "If they asked you for something you cannot do, say so in one short sentence. If you asked them something and "
@@ -56,30 +46,6 @@ GIVE_UP = (
     "Bye.\" Say nothing after it; the line will drop on its own."
 )
 QUIET = (NEXT_WORD, CHECK_IN, GIVE_UP)  # one per stretch of quiet, in this order; after GIVE_UP the call ends
-
-
-def hello(hour, rnd=random):
-    """The first turn: a random opening move, and about half the time a hint for the caller's local hour (0-23 or None)."""
-    move = rnd.choice(OPENING_MOVES)
-    if hour is not None and rnd.random() < 0.5:
-        move += next((f" It's {part} for them; greet with {words}." for start, end, part, words in TIME_GREETINGS
-                      if start <= hour < end), "")
-    return (
-        f"Open the call as yourself, in character, in one or two short spoken lines. {move}"
-        " This first turn is a hello — not an interview, not a story about your day, not a plan,"
-        " not an offer of help. Do not ask how they are. Do not explain what you are, and do not"
-        " list what you can do."
-        f" {NO_SWEARING}"
-        " Your first word must not be a throat-clearing noise or a mid-conversation marker —"
-        " no 'Mm', no 'Hm', no 'Ah', no 'Well', no 'Yeah', no 'So', no 'Anyway', no 'Right'."
-        f" {NO_EXPECTED_LINES}"
-        " They just rang you: nothing has been said yet for you to pick up from."
-        " Begin on the actual thing you have to say. Do not end this turn with 'Go on' or"
-        " any bare invitation to speak; if you have handed it over, they can hear that."
-        " Nothing has happened on this call yet. Do not claim you hear music, elevator music,"
-        " background noise, a record, or anything else. Do not mention music until the caller"
-        " brings it up. Never invent shared context for the hello."
-    )
 
 
 def _draw(seed, weights):
@@ -108,15 +74,17 @@ def turn_note(caller, seed, cfg):
     """The system note that goes right after the caller's line this turn, or None."""
     if cfg["GOODBYE_NOTE"] and BYE.search(caller or ""):
         return GOODBYE
-    note = size_note(caller, seed) if cfg["SIZE_NOTE"] else None
-    if note and cfg["BAD_NEWS_NOTE"]:
-        note += " " + BAD_NEWS
-    return note
+    return size_note(caller, seed) if cfg["SIZE_NOTE"] else None
 
 
-def system_prompt(cfg):
-    text = (KIT.parent / cfg["CHARACTER_FILE"]).read_text()
-    return text + ("\n\n" + (KIT / "speech.md").read_text() if cfg["SPEECH_SECTION"] else "")
+def system_prompt(caller_prompt, cfg):
+    """The caller's prompt from the page, else PROMPT_FILE, else one neutral line; then the speech section if on,
+    then SPOKEN, the one line every voice call needs."""
+    prompt = caller_prompt.strip() or (cfg["PROMPT_FILE"] and (KIT.parent / cfg["PROMPT_FILE"]).read_text().strip()) \
+        or NEUTRAL_PROMPT
+    if cfg["SPEECH_SECTION"]:
+        prompt += "\n\n" + (KIT / "speech.md").read_text()
+    return prompt + "\n\n" + SPOKEN
 
 
 def nudge(session, said, log, hang_up):
@@ -147,14 +115,14 @@ DEFAULTS = {
     "STT_PROVIDER": "deepgram", "STT_MODEL": "", "STT_BASE_URL": "", "STT_API_KEY": "",
     "TTS_PROVIDER": "cartesia", "TTS_MODEL": "", "TTS_VOICE": "", "TTS_BASE_URL": "", "TTS_API_KEY": "",
     "TTS_FORM": "json", "TTS_SAMPLE_RATE": "24000",
-    "CHARACTER_FILE": "kit/character.md", "SPEECH_SECTION": "1", "SIZE_NOTE": "1", "HELLO_NOTE": "1",
-    "GOODBYE_NOTE": "1", "BAD_NEWS_NOTE": "1", "SILENCE_NUDGE_S": "8",
+    "PROMPT_FILE": "", "SPEECH_SECTION": "0", "SIZE_NOTE": "1", "HELLO_NOTE": "1", "GOODBYE_NOTE": "1",
+    "SILENCE_NUDGE_S": "8",
 }
 CHOICES = {"STT_PROVIDER": ("deepgram", "openai", "openai-compatible"),
            "TTS_PROVIDER": ("cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form")}
 KEYS = {"deepgram": "DEEPGRAM_API_KEY", "openai": "OPENAI_API_KEY", "cartesia": "CARTESIA_API_KEY",
         "elevenlabs": "ELEVEN_API_KEY"}
-FLAGS = ("SPEECH_SECTION", "SIZE_NOTE", "HELLO_NOTE", "GOODBYE_NOTE", "BAD_NEWS_NOTE")
+FLAGS = ("SPEECH_SECTION", "SIZE_NOTE", "HELLO_NOTE", "GOODBYE_NOTE")
 
 
 def config(env):

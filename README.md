@@ -1,6 +1,6 @@
 # open-cascade
 
-A small voice server. You call it from a browser and talk with a call model served at any OpenAI-compatible endpoint. Speech to text, the voice, the model host and the room server are all plug-ins chosen in `.env`. You bring your own accounts and licences for each.
+A voice-call engine. Open the page, paste a prompt, press Call, and talk: the prompt is who answers. The model is any OpenAI-compatible endpoint. Speech to text, the voice, the model host and the room server are all plug-ins chosen in `.env`. You bring your own accounts and licences for each.
 
 The call model's weights are not published yet (see MODEL_WEIGHTS). Until they are, point `MODEL_BASE_URL` at any OpenAI-compatible chat model, and set `MODEL_EXTRA_BODY={}` if it rejects unknown fields.
 
@@ -12,7 +12,7 @@ browser (mic, speaker)
 room server (LiveKit: local or LiveKit Cloud)
    |
 agent.py:  VAD -> turn detector -> speech to text -> the model (/v1/chat/completions) -> text to speech
-                                                         ^ prompt kit (kit/): character, speech section, per-turn notes
+                                                         ^ your prompt from the page + per-turn call notes (kit/)
 ```
 
 ## Quick start with docker
@@ -21,7 +21,7 @@ agent.py:  VAD -> turn detector -> speech to text -> the model (/v1/chat/complet
 2. In `.env`, set `MODEL_BASE_URL` (see "Getting a model endpoint"), `DEEPGRAM_API_KEY` and `CARTESIA_API_KEY` (or pick other providers; the agent stops at start if the chosen provider's key is missing).
    A model server on the same computer is `http://host.docker.internal:<port>/v1` from inside docker. On Linux, that server must listen on an address the container can reach, not only `127.0.0.1`.
 3. `docker compose up`
-4. Open http://localhost:8080 and press Call. Headphones help.
+4. Open http://localhost:8080, paste a prompt and press Call. Headphones help.
 
 The docker path is checked by `docker compose config` and review; it has not been run end to end yet.
 
@@ -36,7 +36,7 @@ You need [uv](https://docs.astral.sh/uv/) and `livekit-server` (`brew install li
 3. Terminal 1: `livekit-server --dev` (dev keys `devkey` / `secret`, listens on 127.0.0.1:7880).
 4. Terminal 2: `uv run agent.py dev`
 5. Terminal 3: `uv run web/server.py`
-6. Open http://127.0.0.1:8080 and press Call.
+6. Open http://127.0.0.1:8080, paste a prompt and press Call.
 
 The web server prints an `InsecureKeyLengthWarning` for each token: that is the short dev secret `secret`, and it is fine on your own computer. Nothing needs `download-files`: the voice detector and the turn detector ship inside the installed packages.
 
@@ -89,21 +89,22 @@ The agent talks to any OpenAI-compatible `/v1/chat/completions`. Set `MODEL_BASE
 
 Hugging Face repo: to be published.
 
-## The prompt kit
+## Your prompt and what the engine adds
 
-`kit/` holds the prompt and the per-turn notes. Each part has a switch in `.env`.
+The prompt you paste on the page (up to 8000 characters) is the whole persona. It travels in the caller's room token, and the agent never logs it, only its length. With no prompt, the agent uses `PROMPT_FILE`, and with no file, one neutral line: "You are a helpful voice assistant on a phone call."
+
+On top of it the engine adds only what a voice call needs. The text of each is in `kit/helpers.py`; each has a switch in `.env`.
 
 | part | switch | what |
 |---|---|---|
-| `kit/character.md` | `CHARACTER_FILE` | An example character, Juno. Write your own and point `CHARACTER_FILE` at it |
-| `kit/speech.md` | `SPEECH_SECTION=1` | How the character sounds on a call: the speech section the model was trained with, verbatim |
+| spoken-output line | always | Appended to the prompt: everything is spoken aloud, so only the words you would say; no lists, markdown, emoji or stage directions; numbers as said |
+| `kit/speech.md` | `SPEECH_SECTION=0` | Our fine-tuned model was trained with this section in its prompt; turn it on with that model if you want its trained manner |
 | size note | `SIZE_NOTE=1` | After each caller line, one note on how long to answer (a seeded draw over four lengths). No note on a goodbye, a hang-up threat, rudeness or a request |
-| hello note | `HELLO_NOTE=1` | The character speaks first: one of six plain opening moves, drawn per call, and about half the time a morning/afternoon/evening hint from the caller's local hour (the page sends it) |
+| hello note | `HELLO_NOTE=1` | The agent speaks first: one short greeting, as your prompt says it is |
 | goodbye note | `GOODBYE_NOTE=1` | When the caller says goodbye: say goodbye back, one line |
-| bad-news note | `BAD_NEWS_NOTE=1` | Adds "no laugh, be on their side first" to every size note. A larger stack can first ask the model a one-letter "is this bad news?" question and add the sentence only then; this kit skips that extra request |
 | silence prompts | `SILENCE_NUDGE_S=8` | After that many seconds of quiet: first the model decides whose word is next (carry on in one line, or check they are still with it); if still quiet, it asks if they are there; then it says it cannot hear them, call back, bye, and the call ends. Starts over when the caller speaks. `0` turns it off |
 
-The notes go in as a system message right after the caller's line, for that turn only. They never stay in the history. The text of each note is in `kit/helpers.py`.
+The size and goodbye notes go in as a system message right after the caller's line, for that turn only. They never stay in the history. The text of each note is in `kit/helpers.py`.
 
 ## Tests
 
