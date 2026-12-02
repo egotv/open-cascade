@@ -41,7 +41,7 @@ The web server prints an `InsecureKeyLengthWarning` for each token: that is the 
 
 The same one command: `cp .env.example .env`, set `MODEL_WEIGHTS`, `./up.sh`. You need the NVIDIA driver (`nvidia-smi` works), uv and `livekit-server` (install script above). Nothing else is installed by hand: `serve/vllm.sh` and `serve/speech.sh` make their own Python environments with uv (vLLM 0.31.0; PyTorch 2.10 with CUDA 12.8 wheels for the voice).
 
-On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (default 0.80), the voice about 3 GB of the rest (not measured), speech to text runs on the CPU.
+On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (default 0.80; set it in `.env`, as `TP`), the voice about 3 GB of the rest (not measured), speech to text runs on the CPU.
 
 | GPU memory | build | status |
 |---|---|---|

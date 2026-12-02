@@ -7,8 +7,8 @@
 # compressed-tensors build) load as they are; others are quantized to FP8 at load. vLLM's FP8 needs compute capability
 # 7.5+; cards without FP8 compute (Ampere: A100, A40, A6000, RTX 30xx) run it as Marlin weight-only FP8. The KV cache is
 # FP8 only on 8.9+ (Ada, Hopper, Blackwell): vLLM 0.31.0's Triton attention, which Gemma 4 uses there, refuses it below.
-# --max-model-len 16384: a call's prompt (the persona, up to 8000 characters) plus a long call's history, with room to
-# spare; it keeps the KV cache of one full-length call near 1 GB (FP8) so a 48 GB card serving FP8 weights still fits
+# --max-model-len 16384: the persona (up to 8000 characters, ~2,000 tokens) plus about 60 turns of short talk (estimate,
+# not measured); a call that runs past it gets an error from vLLM, so raise it (and GPU memory) for long-winded calls. It keeps the KV cache of one full-length call near 1 GB (FP8) so a 48 GB card serving FP8 weights still fits
 # several. Our 2 x 80 GB production setting was TP=2 and 65536.
 # GPU_MEM is the share of GPU memory vLLM takes (default 0.80); the rest is for the local voice (serve/speech.py, ~3 GB).
 # It listens on this computer only; to serve other machines set HOST=0.0.0.0 and add --api-key <key>.

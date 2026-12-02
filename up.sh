@@ -22,6 +22,8 @@ from kit.helpers import config, platform as pick
 cfg = config(os.environ)
 for k in ("MODEL_WEIGHTS", "MODEL_BASE_URL", "LIVEKIT_URL", "WEB_PORT"): print(k.lower() + "=" + shlex.quote(os.environ.get(k, "").strip()))
 for k in ("STT_PROVIDER", "TTS_PROVIDER", "TTS_MODEL"): print(k.lower() + "=" + shlex.quote(cfg[k]))
+for k in ("TP", "GPU_MEM", "ADAPTER", "HOST"):  # serve/vllm.sh reads these from the environment
+    if os.environ.get(k): print("export " + k + "=" + shlex.quote(os.environ[k]))
 print("engine=" + (pick(platform.system(), platform.machine(), bool(shutil.which("nvidia-smi"))) or ""))')"
 
 weights=$model_weights
