@@ -93,6 +93,8 @@ def load_breeze(engine, name, voice, clip):
 
 def load_tts(engine, name, voice):
     """-> speak(text, voice): an iterator of PCM chunks. A voice with a clip in VOICES: Breeze TTS 2; else a preset"""
+    if os.path.basename(voice) != voice:
+        raise SystemExit(f"--voice {voice!r}: a name, not a path (a clip goes in {VOICES})")
     clip = os.path.join(VOICES, voice.lower())
     if os.path.exists(clip + ".wav"):
         return load_breeze(engine, name or BREEZE[engine], voice, clip)
@@ -126,7 +128,10 @@ def app(transcribe, speak):
 
     async def speech(request):
         body = await request.json()
-        chunks = iter(speak(body["input"], body.get("voice") or VOICE))
+        voice = body.get("voice") or VOICE
+        if not isinstance(voice, str):
+            return web.Response(status=400, text="voice must be a string")
+        chunks = iter(speak(body["input"], voice))
         try:  # the first chunk before the 200: an unknown voice is an error the agent sees, not silence
             chunk = await run(WORKER, next, chunks, None)
         except ValueError as e:

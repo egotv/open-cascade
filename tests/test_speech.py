@@ -2,7 +2,7 @@
 import asyncio, os, sys
 from pathlib import Path
 
-import pytest
+import aiohttp, pytest
 from aiohttp import web
 
 os.environ.update(STT_PROVIDER="local", TTS_PROVIDER="local")
@@ -90,3 +90,21 @@ def test_mika_loads_breeze_with_the_shipped_clip_and_a_preset_loads_customvoice(
     speak = speech.load_tts("mlx", "", "aiden")
     assert list(speak("Hi.", "aiden")) and loaded[-1] == speech.TTS["mlx"]
     assert calls[-1]["voice"] == "aiden" and "ref_audio" not in calls[-1]
+    with pytest.raises(SystemExit, match="a name, not a path"):
+        speech.load_tts("mlx", "", "../x")
+
+
+def test_a_voice_that_is_not_a_string_is_a_400():
+    async def run():
+        runner = web.AppRunner(speech.app(None, lambda text, voice: iter([b"\0\0"])))
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.post(f"http://127.0.0.1:{port}/v1/audio/speech", json={"input": "Hi.", "voice": 123}) as r:
+                    return r.status
+        finally:
+            await runner.cleanup()
+    assert asyncio.run(run()) == 400
