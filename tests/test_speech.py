@@ -94,7 +94,8 @@ def test_mika_loads_breeze_with_the_shipped_clip_and_a_preset_loads_customvoice(
         speech.load_tts("mlx", "", "../x")
 
 
-def test_a_voice_that_is_not_a_string_is_a_400():
+@pytest.mark.parametrize("voice", [123, 0, False, [], {}])
+def test_a_voice_that_is_not_a_string_is_a_400(voice):
     async def run():
         runner = web.AppRunner(speech.app(None, lambda text, voice: iter([b"\0\0"])))
         await runner.setup()
@@ -103,7 +104,7 @@ def test_a_voice_that_is_not_a_string_is_a_400():
         port = site._server.sockets[0].getsockname()[1]
         try:
             async with aiohttp.ClientSession() as s:
-                async with s.post(f"http://127.0.0.1:{port}/v1/audio/speech", json={"input": "Hi.", "voice": 123}) as r:
+                async with s.post(f"http://127.0.0.1:{port}/v1/audio/speech", json={"input": "Hi.", "voice": voice}) as r:
                     return r.status
         finally:
             await runner.cleanup()

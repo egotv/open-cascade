@@ -128,9 +128,10 @@ def app(transcribe, speak):
 
     async def speech(request):
         body = await request.json()
-        voice = body.get("voice") or VOICE
-        if not isinstance(voice, str):
+        voice = body.get("voice")
+        if voice is not None and not isinstance(voice, str):
             return web.Response(status=400, text="voice must be a string")
+        voice = voice or VOICE
         chunks = iter(speak(body["input"], voice))
         try:  # the first chunk before the 200: an unknown voice is an error the agent sees, not silence
             chunk = await run(WORKER, next, chunks, None)
