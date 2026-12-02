@@ -1,10 +1,10 @@
 import logging
 import re
 import pytest
-from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, HELLO, NEUTRAL_PROMPT, NEXT_WORD, SPOKEN, config, nudge,
-                         size_note, system_prompt, turn_note)
+from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, HELLO, LOCAL_URL, NEUTRAL_PROMPT, NEXT_WORD, SPOKEN, config,
+                         nudge, platform, size_note, system_prompt, turn_note)
 
-KEYS = {"DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
+KEYS = {"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia", "DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
 CFG = config(KEYS)
 
 
@@ -107,12 +107,35 @@ def test_config():
         config({**KEYS, "TTS_PROVIDER": "acme"})
     with pytest.raises(ValueError, match="needs STT_BASE_URL"):
         config({**KEYS, "STT_PROVIDER": "openai-compatible"})
-    assert config({"CARTESIA_API_KEY": "k", "STT_PROVIDER": "openai-compatible", "STT_BASE_URL": "http://x/v1"})
+    assert config({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k", "STT_PROVIDER": "openai-compatible",
+                   "STT_BASE_URL": "http://x/v1"})
+
+
+def test_defaults_need_no_keys():
+    cfg = config({})
+    assert cfg["STT_PROVIDER"] == cfg["TTS_PROVIDER"] == "local"
+    assert cfg["STT_BASE_URL"] == LOCAL_URL["STT"] and cfg["TTS_BASE_URL"] == LOCAL_URL["TTS"]
+    assert config({"TTS_BASE_URL": "http://box:9"})["TTS_BASE_URL"] == "http://box:9"  # a local server elsewhere
+
+
+def test_env_file_is_read(tmp_path):
+    from dotenv import dotenv_values  # the parser load_dotenv uses, without touching os.environ
+    (tmp_path / ".env").write_text('STT_PROVIDER=local\nexport TTS_PROVIDER="openai-compatible"\nTTS_BASE_URL=http://x\r\n')
+    cfg = config(dotenv_values(tmp_path / ".env"))
+    assert (cfg["STT_PROVIDER"], cfg["TTS_PROVIDER"], cfg["TTS_BASE_URL"]) == ("local", "openai-compatible", "http://x")
+
+
+@pytest.mark.parametrize("system, machine, nvidia, want", [
+    ("Darwin", "arm64", False, "mlx"), ("Darwin", "arm64", True, "mlx"), ("Darwin", "x86_64", False, None),
+    ("Linux", "x86_64", True, "cuda"), ("Linux", "aarch64", True, "cuda"), ("Linux", "x86_64", False, None),
+])
+def test_platform(system, machine, nvidia, want):
+    assert platform(system, machine, nvidia) == want
 
 
 @pytest.mark.parametrize("env, missing", [
-    ({}, "DEEPGRAM_API_KEY"),
-    ({"DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": " "}, "CARTESIA_API_KEY"),
+    ({"STT_PROVIDER": "deepgram"}, "DEEPGRAM_API_KEY"),
+    ({**KEYS, "CARTESIA_API_KEY": " "}, "CARTESIA_API_KEY"),
     ({**KEYS, "TTS_PROVIDER": "elevenlabs"}, "ELEVEN_API_KEY"),
     ({**KEYS, "STT_PROVIDER": "openai"}, "OPENAI_API_KEY"),
 ])

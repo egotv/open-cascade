@@ -70,8 +70,9 @@ def make_stt(cfg):
         return deepgram.STT(**_set(model=model))
     if p == "openai":
         return openai.STT(**_set(model=model))
-    return openai.STT(base_url=cfg["STT_BASE_URL"], api_key=cfg["STT_API_KEY"] or "none", model=model or "whisper-1",
-                      use_realtime=False)
+    # local (serve/speech.py) or your own server; each turn's audio goes out when the voice detector says speech ended
+    return openai.STT(base_url=cfg["STT_BASE_URL"], api_key=cfg["STT_API_KEY"] or "none",
+                      model=model or ("local" if p == "local" else "whisper-1"), use_realtime=False)
 
 
 def make_tts(cfg):
@@ -82,7 +83,7 @@ def make_tts(cfg):
         return elevenlabs.TTS(**_set(model=model, voice_id=voice))
     if p == "openai":
         return openai.TTS(**_set(model=model, voice=voice))
-    return SpeechServer(cfg)
+    return SpeechServer(cfg)  # local (serve/speech.py) or openai-compatible
 
 
 class Call(Agent):

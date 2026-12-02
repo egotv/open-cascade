@@ -3,7 +3,7 @@ import asyncio, os
 import pytest
 from aiohttp import web
 
-os.environ.update(DEEPGRAM_API_KEY="k", CARTESIA_API_KEY="k")
+os.environ.update(STT_PROVIDER="local", TTS_PROVIDER="local")
 import agent
 from livekit.agents import APIConnectionError, APIConnectOptions, APIStatusError, APITimeoutError, utils
 

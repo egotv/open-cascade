@@ -112,14 +112,16 @@ def nudge(session, said, log, hang_up):
 DEFAULTS = {
     "MODEL_BASE_URL": "http://127.0.0.1:8000/v1", "MODEL_API_KEY": "none", "MODEL_NAME": "call",
     "MODEL_TEMPERATURE": "0.9", "MODEL_EXTRA_BODY": '{"chat_template_kwargs": {"enable_thinking": false}}',
-    "STT_PROVIDER": "deepgram", "STT_MODEL": "", "STT_BASE_URL": "", "STT_API_KEY": "",
-    "TTS_PROVIDER": "cartesia", "TTS_MODEL": "", "TTS_VOICE": "", "TTS_BASE_URL": "", "TTS_API_KEY": "",
+    "STT_PROVIDER": "local", "STT_MODEL": "", "STT_BASE_URL": "", "STT_API_KEY": "",
+    "TTS_PROVIDER": "local", "TTS_MODEL": "", "TTS_VOICE": "", "TTS_BASE_URL": "", "TTS_API_KEY": "",
     "TTS_FORM": "json", "TTS_SAMPLE_RATE": "24000",
     "PROMPT_FILE": "", "SPEECH_SECTION": "0", "SIZE_NOTE": "1", "HELLO_NOTE": "1", "GOODBYE_NOTE": "1",
     "SILENCE_NUDGE_S": "8",
 }
-CHOICES = {"STT_PROVIDER": ("deepgram", "openai", "openai-compatible"),
-           "TTS_PROVIDER": ("cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form")}
+CHOICES = {"STT_PROVIDER": ("local", "deepgram", "openai", "openai-compatible"),
+           "TTS_PROVIDER": ("local", "cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form")}
+# serve/speech.py, which ./up.sh starts for STT_PROVIDER=local or TTS_PROVIDER=local (a blank *_BASE_URL means these)
+LOCAL_URL = {"STT": "http://127.0.0.1:8301/v1", "TTS": "http://127.0.0.1:8301"}
 KEYS = {"deepgram": "DEEPGRAM_API_KEY", "openai": "OPENAI_API_KEY", "cartesia": "CARTESIA_API_KEY",
         "elevenlabs": "ELEVEN_API_KEY"}
 FLAGS = ("SPEECH_SECTION", "SIZE_NOTE", "HELLO_NOTE", "GOODBYE_NOTE")
@@ -132,6 +134,8 @@ def config(env):
         if cfg[k] not in ok:
             raise ValueError(f"{k}={cfg[k]!r}: use one of {', '.join(ok)}")
     for k in ("STT", "TTS"):
+        if cfg[f"{k}_PROVIDER"] == "local":
+            cfg[f"{k}_BASE_URL"] = cfg[f"{k}_BASE_URL"] or LOCAL_URL[k]
         if cfg[f"{k}_PROVIDER"] == "openai-compatible" and not cfg[f"{k}_BASE_URL"]:
             raise ValueError(f"{k}_PROVIDER=openai-compatible needs {k}_BASE_URL")
         key = KEYS.get(cfg[f"{k}_PROVIDER"])
@@ -147,3 +151,11 @@ def config(env):
     cfg["TTS_SAMPLE_RATE"] = int(cfg["TTS_SAMPLE_RATE"])
     cfg["SILENCE_NUDGE_S"] = float(cfg["SILENCE_NUDGE_S"])
     return cfg
+
+
+def platform(system, machine, nvidia):
+    """Where ./up.sh runs the model and the local voice: "mlx" on an Apple Silicon Mac, "cuda" with nvidia-smi, else None.
+    system, machine: platform.system(), platform.machine(); nvidia: nvidia-smi is on the PATH."""
+    if system == "Darwin" and machine == "arm64":
+        return "mlx"
+    return "cuda" if nvidia else None
