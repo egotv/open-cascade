@@ -1,6 +1,6 @@
 # open-cascade
 
-A voice-call engine. Open the page, paste a prompt, press Call, and talk: the prompt is who answers. The model is any OpenAI-compatible endpoint. Speech to text, the voice, the model host and the room server are all plug-ins chosen in `.env`. You bring your own accounts and licences for each.
+A voice-call engine. Open the page, paste a prompt, press Call, and talk: the prompt is who answers. By default everything runs on your own computer, an Apple Silicon Mac or a Linux machine with an NVIDIA card: the room server, the model, speech to text and the voice. No accounts, no keys. Each part can be swapped for a hosted one in `.env` (Deepgram, Cartesia, ElevenLabs, OpenAI, LiveKit Cloud, any OpenAI-compatible model endpoint); those need your own accounts.
 
 The call model's weights are not published yet (see MODEL_WEIGHTS). Until they are, point `MODEL_BASE_URL` at any OpenAI-compatible chat model, and set `MODEL_EXTRA_BODY={}` if it rejects unknown fields.
 
@@ -15,33 +15,52 @@ agent.py:  VAD -> turn detector -> speech to text -> the model (/v1/chat/complet
                                                          ^ your prompt from the page + per-turn call notes (kit/)
 ```
 
+## Quick start: one command (Mac or Linux with NVIDIA)
+
+You need [uv](https://docs.astral.sh/uv/) and `livekit-server`: on a Mac `brew install livekit`, on Linux `curl -sSL https://get.livekit.io | bash` (https://docs.livekit.io/home/self-hosting/local/).
+
+1. `cp .env.example .env`
+2. In `.env`, set `MODEL_WEIGHTS` (see [MODEL_WEIGHTS](#model_weights)). Nothing else.
+3. `./up.sh`
+4. Open http://127.0.0.1:8080, paste a prompt and press Call. Headphones help.
+
+`./up.sh` checks `.env`, picks the platform (an Apple Silicon Mac: MLX; a machine with `nvidia-smi`: CUDA; anything else stops with a message), then starts and waits for each part:
+
+1. the model server (Mac: `serve/mlx/start.sh`; NVIDIA: `serve/vllm.sh`). The first start downloads the weights and takes minutes; it prints progress every 10 s.
+2. the local speech server (`serve/speech.sh`, port 8301): speech to text and the voice. The first start downloads about 3 GB.
+3. `livekit-server --dev`, the agent and the page.
+
+Each writes to `logs/<name>.log`. Ctrl-C stops everything it started. If one of them stops, it stops the rest.
+With `MODEL_BASE_URL` set to your own endpoint, it starts no model server. With hosted speech providers, it starts no speech server. With `LIVEKIT_URL` not local (LiveKit Cloud), it starts no room server.
+
+By hand, in five terminals: `sh serve/mlx/start.sh <MODEL_WEIGHTS>` (or `sh serve/vllm.sh <MODEL_WEIGHTS>`), `sh serve/speech.sh mlx --stt --tts` (or `cuda`), `livekit-server --dev`, `uv run agent.py dev`, `uv run web/server.py`, with `MODEL_BASE_URL` and `MODEL_NAME` set as in "Getting a model endpoint".
+
+The web server prints an `InsecureKeyLengthWarning` for each token: that is the short dev secret `secret`, and it is fine on your own computer. The voice detector and the turn detector ship inside the installed packages.
+
+## Linux with an NVIDIA card
+
+The same one command: `cp .env.example .env`, set `MODEL_WEIGHTS`, `./up.sh`. You need the NVIDIA driver (`nvidia-smi` works), uv and `livekit-server` (install script above). Nothing else is installed by hand: `serve/vllm.sh` and `serve/speech.sh` make their own Python environments with uv (vLLM 0.31.0; PyTorch 2.10 with CUDA 12.8 wheels for the voice).
+
+On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (default 0.80), the voice about 3 GB of the rest (not measured), speech to text runs on the CPU.
+
+| GPU memory | build | status |
+|---|---|---|
+| 80 GB (A100, H100) | merged weights, FP8 at load | not measured |
+| 48 GB (A40, A6000, L40S) | merged weights, FP8 at load | not measured |
+| 24 GB (RTX 4090, A10) | 4-bit W4A16: see MODEL_WEIGHTS, pending | not measured |
+
+FP8 needs compute capability 7.5 or newer. Cards without FP8 compute (Ampere: A100, A40, A6000) run FP8 weights as Marlin weight-only kernels. The FP8 KV cache is used only on 8.9 and newer (Ada, Hopper, Blackwell). Weights that are already quantized (`quantization_config` in their `config.json`) load as they are. `serve/vllm.sh` decides all three by itself. Two GPUs: `TP=2`.
+
 ## Quick start with docker
 
 1. `cp .env.example .env`
-2. In `.env`, set `MODEL_BASE_URL` (see "Getting a model endpoint"), `DEEPGRAM_API_KEY` and `CARTESIA_API_KEY` (or pick other providers; the agent stops at start if the chosen provider's key is missing).
-   A model server on the same computer is `http://host.docker.internal:<port>/v1` from inside docker. On Linux, that server must listen on an address the container can reach, not only `127.0.0.1`.
-3. `docker compose up`
+2. Linux with an NVIDIA card and the NVIDIA container toolkit: set `MODEL_WEIGHTS` in `.env`, then `docker compose --profile nvidia up`. This adds two containers: `model` (vLLM 0.31.0 on one GPU, image `vllm/vllm-openai:v0.31.0`) and `speech` (the local speech server on the GPU). Weights already quantized (a 4-bit build): also `VLLM_EXTRA_ARGS=` in `.env`.
+3. Anywhere else (a Mac: MLX does not run in a container): run the model and the speech server on the computer itself (`sh serve/mlx/start.sh <MODEL_WEIGHTS>` and `HOST=0.0.0.0 sh serve/speech.sh mlx --stt --tts`), set in `.env` `MODEL_BASE_URL=http://host.docker.internal:8201/v1`, `MODEL_NAME=default_model`, `STT_BASE_URL=http://host.docker.internal:8301/v1`, `TTS_BASE_URL=http://host.docker.internal:8301`, then `docker compose up`. Or pick hosted providers in `.env`.
 4. Open http://localhost:8080, paste a prompt and press Call. Headphones help.
 
-The docker path is checked by `docker compose config` and review; it has not been run end to end yet.
+The docker path is checked by `docker compose config` and review; it has not been run end to end yet (the `nvidia` profile included).
 
-This runs three containers from one image: `livekit` (a dev room server with the keys from `.env`), `agent`, and `web` (the page and its token).
-
-## Quick start without docker: one command
-
-You need [uv](https://docs.astral.sh/uv/) and `livekit-server` (`brew install livekit`, or the install script at https://docs.livekit.io/home/self-hosting/local/).
-
-1. `cp .env.example .env`
-2. In `.env`, set `DEEPGRAM_API_KEY` and `CARTESIA_API_KEY` (or pick other providers) and `MODEL_WEIGHTS` (see [MODEL_WEIGHTS](#model_weights)). Keep the `LIVEKIT_` lines as they are.
-3. `./up.sh`
-4. Open http://127.0.0.1:8080, paste a prompt and press Call.
-
-`./up.sh` checks `.env`, then starts the model server (an Apple Silicon Mac: MLX; a machine with `nvidia-smi`: vLLM) and waits until it answers. The first start downloads the weights and takes minutes; it prints progress every 10 s. Then it starts `livekit-server --dev`, the agent and the page. Each writes to `logs/<name>.log`. Ctrl-C stops everything it started. If one of them stops, it stops the rest.
-With `MODEL_BASE_URL` set to your own endpoint, it starts no model server. With `LIVEKIT_URL` not local (LiveKit Cloud), it starts no room server.
-
-By hand, in four terminals: `sh serve/mlx/start.sh <MODEL_WEIGHTS>` (or `sh serve/vllm.sh <MODEL_WEIGHTS>`), `livekit-server --dev`, `uv run agent.py dev`, `uv run web/server.py`, with `MODEL_BASE_URL` and `MODEL_NAME` set as in "Getting a model endpoint".
-
-The web server prints an `InsecureKeyLengthWarning` for each token: that is the short dev secret `secret`, and it is fine on your own computer. Nothing needs `download-files`: the voice detector and the turn detector ship inside the installed packages.
+This runs three containers from one image: `livekit` (a dev room server with the keys from `.env`), `agent`, and `web` (the page and its token), plus `model` and `speech` with `--profile nvidia`.
 
 ## Calling from another computer
 
@@ -56,11 +75,24 @@ Create a project at https://cloud.livekit.io. Put its URL (`wss://<project>.live
 
 | setting | choices | key |
 |---|---|---|
-| `STT_PROVIDER` | `deepgram` (default), `openai`, `openai-compatible` | `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`, or `STT_BASE_URL` + `STT_API_KEY` |
-| `TTS_PROVIDER` | `cartesia` (default), `elevenlabs`, `openai`, `openai-compatible` | `CARTESIA_API_KEY`, `ELEVEN_API_KEY`, `OPENAI_API_KEY`, or `TTS_BASE_URL` + `TTS_API_KEY` |
+| `STT_PROVIDER` | `local` (default), `deepgram`, `openai`, `openai-compatible` | none, `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`, or `STT_BASE_URL` + `STT_API_KEY` |
+| `TTS_PROVIDER` | `local` (default), `cartesia`, `elevenlabs`, `openai`, `openai-compatible` | none, `CARTESIA_API_KEY`, `ELEVEN_API_KEY`, `OPENAI_API_KEY`, or `TTS_BASE_URL` + `TTS_API_KEY` |
 
 `STT_MODEL`, `TTS_MODEL` and `TTS_VOICE` pick a model and a voice; blank means the plugin's default. Pick a voice from your provider's voice library.
 `openai-compatible` speech to text is any server with OpenAI's `/v1/audio/transcriptions` (a self-hosted Whisper, for example). The agent sends each turn's audio after the caller stops.
+
+### The local speech server
+
+`serve/speech.py`, one process on `127.0.0.1:8301`, the same code on a Mac and on Linux:
+
+| part | model | runs on | download | memory (makers' sizes; not measured) |
+|---|---|---|---|---|
+| speech to text | NVIDIA Parakeet TDT 0.6B v3, int8 ONNX ([onnx-asr](https://github.com/istupakov/onnx-asr)) | the CPU, both platforms | 0.67 GB | about 1 GB |
+| voice | Qwen3-TTS 12Hz 0.6B CustomVoice, bf16 | Mac: MLX ([mlx-audio](https://github.com/Blaizzy/mlx-audio)); NVIDIA: the GPU ([qwen-tts](https://github.com/QwenLM/Qwen3-TTS)) | 2.5 GB | about 3 GB |
+
+Speech to text is not streaming: LiveKit's voice detector waits for the caller to stop (0.55 s of quiet), then the turn's audio goes to the server, and its transcription time (a fraction of a second on a recent CPU, not measured) is added before the reply starts. On the Mac the voice streams as it is made; on NVIDIA each sentence comes whole.
+
+**The voice is provisional**, until a listener picks one. Voices (`TTS_VOICE`): `aiden` (default), `ryan`, `serena`, `vivian`, `ono_anna`, `sohee`, `uncle_fu`, `eric`, `dylan`. The bigger 1.7B CustomVoice (about 2 GB more): `TTS_MODEL=mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16` on a Mac, `TTS_MODEL=Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` on NVIDIA.
 
 ## Add your own TTS
 
@@ -80,15 +112,33 @@ The agent talks to any OpenAI-compatible `/v1/chat/completions`. Set `MODEL_BASE
 Both scripts take `MODEL_WEIGHTS`: a Hugging Face id (downloaded on first start into the Hugging Face cache) or a local folder. `./up.sh` runs the right one for you. Each makes its own Python environment with uv on first run.
 
 - **MLX (Apple Silicon):** `sh serve/mlx/start.sh <MODEL_WEIGHTS>` serves it on http://127.0.0.1:8201/v1. Then `MODEL_BASE_URL=http://127.0.0.1:8201/v1` and `MODEL_NAME=default_model` (mlx_lm.server's name for its `--model`, an id or a folder alike). `serve/mlx/mlxserve.py` is mlx_lm.server 0.32.2 with its prompt cache patched: each turn ends with a note after the caller's line, and stock mlx_lm.server then re-reads the whole prompt every turn.
-- **vLLM (NVIDIA):** `sh serve/vllm.sh <MODEL_WEIGHTS>` serves it as model `call` on port 8000, with vLLM 0.31.0. Then `MODEL_BASE_URL=http://<host>:8000/v1`, `MODEL_NAME=call`. Base model plus the LoRA adapter instead of merged weights: `ADAPTER=<id or folder> sh serve/vllm.sh google/gemma-4-31B-it`. The script's header says how to fit one GPU.
+- **vLLM (NVIDIA):** `sh serve/vllm.sh <MODEL_WEIGHTS>` serves it as model `call` on port 8000, with vLLM 0.31.0, on one GPU (`TP=2` for two), with a 16384-token context. Then `MODEL_BASE_URL=http://<host>:8000/v1`, `MODEL_NAME=call`. Base model plus the LoRA adapter instead of merged weights: `ADAPTER=<id or folder> sh serve/vllm.sh google/gemma-4-31B-it`.
 - **Anything else** that speaks the OpenAI chat API: point `MODEL_BASE_URL` at it. Set `MODEL_EXTRA_BODY={}` if it rejects unknown fields.
 
 ## MODEL_WEIGHTS
 
 The call model is Gemma 4 31B instruct with our call fine-tune merged in. Not published yet; it will be two Hugging Face repos:
 
-- `egotv/<name>-mlx-6bit` for a Mac: MLX, 6-bit, ready to serve (no convert or fuse step). About 23 GB of disk. Use a Mac with at least 48 GB of memory. 6-bit is the size we offer; we do not offer a smaller one.
-- `egotv/<name>` for NVIDIA: merged weights for vLLM.
+- `egotv/<name>-mlx-4bit` for a Mac: MLX, ready to serve (no convert or fuse step). **4-bit is the recommended Mac build** (pending one listener's check). Built with `mlx_lm.convert -q --q-bits 4 --q-group-size 64` from the merged weights.
+- `egotv/<name>` for NVIDIA: merged weights for vLLM (FP8 at load). A 4-bit W4A16 build for 24 GB cards: not measured.
+
+The Mac builds, measured on an M3 Ultra on a 7-turn call (memory = the server's footprint):
+
+| build | memory after load | peak while generating | decode tokens/s (median) | reply gap (median) |
+|---|---|---|---|---|
+| 4-bit (recommended) | 17 GB | 30 GB | 43.9 | 1.48 s |
+| 6-bit | 24 GB | 37 GB | 35.0 | 1.65 s |
+| 8-bit | 31 GB | 45 GB | 24.4 | 1.76 s |
+
+A model judge comparing replies line by line found 4-bit no worse than 8-bit (4-bit preferred in 0.51 of pairs, 95% interval 0.46 to 0.56; 32 lines, 6 samples each).
+
+### What Mac you need
+
+| Mac memory | model build | with the local speech server | status |
+|---|---|---|---|
+| TBD | 4-bit | TBD | to be measured |
+| TBD | 6-bit | TBD | to be measured |
+| TBD | 8-bit | TBD | to be measured |
 
 `MODEL_WEIGHTS` takes either id, or a local folder with the same files.
 
@@ -115,4 +165,4 @@ The size and goodbye notes go in as a system message right after the caller's li
 
 ## Licences
 
-This repo is Apache-2.0 (`LICENSE`). The parts it installs or calls have their own licences, listed in `THIRD-PARTY.md`. Note that LiveKit's turn-detector model may only be used with LiveKit Agents.
+This repo is Apache-2.0 (`LICENSE`). The parts it installs or calls have their own licences, listed in `THIRD-PARTY.md`. Note that LiveKit's turn-detector model may only be used with LiveKit Agents, and the speech-to-text model is CC-BY-4.0 (credit NVIDIA when you ship it).

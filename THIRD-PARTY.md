@@ -24,6 +24,18 @@ This repo's own code is Apache-2.0 (`LICENSE`). It installs, downloads or calls 
 | vLLM | Apache-2.0 | `serve/vllm.sh` |
 | mlx-lm | MIT, Copyright (c) 2023 Apple Inc. | `serve/mlx/mlxserve.py` patches mlx_lm.server at run time |
 
+## Local speech (downloaded on first start by `serve/speech.sh`)
+
+| Component | Licence | Notes |
+|---|---|---|
+| NVIDIA Parakeet TDT 0.6B v3 (`nvidia/parakeet-tdt-0.6b-v3`) and its ONNX export (`istupakov/parakeet-tdt-0.6b-v3-onnx`) | CC-BY-4.0 | Speech to text. Commercial use allowed; give credit to NVIDIA when you redistribute it |
+| onnx-asr | MIT | Runs Parakeet |
+| ONNX Runtime | MIT | |
+| Qwen3-TTS 12Hz CustomVoice 0.6B / 1.7B and the 12Hz speech tokenizer (`Qwen/...`, MLX ports `mlx-community/...`) | Apache-2.0 | The local voice |
+| mlx-audio | MIT | Runs the voice on a Mac |
+| qwen-tts | Apache-2.0 | Runs the voice on NVIDIA |
+| PyTorch | BSD-3-Clause | NVIDIA only |
+
 ## Voices you might plug in (not part of this repo)
 
 | Component | Licence | Notes |
