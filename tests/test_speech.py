@@ -2,6 +2,7 @@
 import asyncio, os, sys
 from pathlib import Path
 
+import pytest
 from aiohttp import web
 
 os.environ.update(STT_PROVIDER="local", TTS_PROVIDER="local")
@@ -62,3 +63,30 @@ def test_wav_to_float():
     audio, rate = got[0]
     assert rate == 16000 and len(audio) == 10 and abs(audio).max() == 0
     assert speech.pcm([1.5, -1.0, 0.0]) == b"\xff\x7f\x01\x80\0\0"
+
+
+def test_mika_loads_breeze_with_the_shipped_clip_and_a_preset_loads_customvoice(monkeypatch):
+    """load_tts with stand-in MLX modules: mika -> Breeze TTS 2 (4-bit) cloning serve/voices/mika.*, 2 GiB cache cap,
+    a warm-up; another voice asked of it -> ValueError (the 400); aiden -> the Qwen3-TTS CustomVoice preset"""
+    loaded, calls, limit = [], [], []
+    model = type("M", (), {"generate": lambda self, **kw: calls.append(kw) or iter([type("R", (), {"audio": [0.5]})()])})()
+    core, utils = type(sys)("mlx.core"), type(sys)("mlx_audio.tts.utils")
+    core.set_cache_limit = limit.append
+    utils.load_model = lambda name: loaded.append(name) or model
+    for m in ("mlx", "mlx_audio", "mlx_audio.tts"):
+        monkeypatch.setitem(sys.modules, m, type(sys)(m))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    monkeypatch.setitem(sys.modules, "mlx_audio.tts.utils", utils)
+
+    speak = speech.load_tts("mlx", "", "mika")
+    assert loaded == [speech.BREEZE["mlx"]] == ["mlx-community/Breeze-TTS-2-mlx-4bit"] and limit == [2 * 1024**3]
+    assert len(calls) == 1 and calls[0]["text"] == "Okay."  # the warm-up
+    assert list(speak("Hi.", "Mika")) == [speech.pcm([0.5])]
+    assert calls[1]["ref_audio"] == os.path.join(speech.VOICES, "mika.wav") and calls[1]["stream"]
+    assert calls[1]["ref_text"] == open(os.path.join(speech.VOICES, "mika.txt")).read().strip() != ""
+    with pytest.raises(ValueError, match="TTS_VOICE=aiden"):
+        next(speak("Hi.", "aiden"))
+
+    speak = speech.load_tts("mlx", "", "aiden")
+    assert list(speak("Hi.", "aiden")) and loaded[-1] == speech.TTS["mlx"]
+    assert calls[-1]["voice"] == "aiden" and "ref_audio" not in calls[-1]

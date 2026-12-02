@@ -2,10 +2,14 @@
   POST /v1/audio/transcriptions  OpenAI-style: multipart `file` (WAV) -> {"text": ...}. Parakeet TDT 0.6B v3, int8 ONNX, on
                                  the CPU on every platform (onnx-asr), so it takes no GPU memory.
   POST /v1/audio/speech          OpenAI-style JSON {"input", "voice"} -> raw 16-bit mono PCM at 24 kHz, streamed as made.
-                                 Qwen3-TTS CustomVoice: mlx-audio on an Apple Silicon Mac, qwen-tts (PyTorch) on NVIDIA.
+                                 Voice mika (the default), or any voice with a clip in voices/ (<name>.wav + its words in
+                                 <name>.txt): Breeze TTS 2 clones it; mlx-audio on an Apple Silicon Mac, the maker's code
+                                 (PyTorch) on NVIDIA. Research and non-commercial use only (the weights' licence).
+                                 Any other voice: a Qwen3-TTS CustomVoice preset (aiden, ryan, ...); mlx-audio or qwen-tts.
+                                 One model is loaded, for the voice given at start.
   GET  /health                   200 once the models are loaded.
-usage: python speech.py --engine mlx|cuda [--stt] [--tts [WEIGHTS]] [--port 8301]      (run by speech.sh)
-       Only the halves asked for are loaded. The voice is the request's `voice`, else VOICE."""
+usage: python speech.py --engine mlx|cuda [--stt] [--tts [WEIGHTS]] [--voice mika] [--port 8301]      (run by speech.sh)
+       Only the halves asked for are loaded."""
 import argparse, asyncio, io, os, wave
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,8 +18,12 @@ from aiohttp import web
 
 STT = "nemo-parakeet-tdt-0.6b-v3"
 TTS = {"mlx": "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16", "cuda": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"}
-VOICE = "aiden"  # a CustomVoice speaker: aiden, ryan, serena, vivian, ... (TTS_VOICE in .env)
-RATE = 24000  # Qwen3-TTS speaks at 24 kHz, the agent's TTS_SAMPLE_RATE default
+# Breeze TTS 2 (BreezeBlue Research and Non-Commercial License 1.1). Mac: the 4-bit MLX port; its word errors on 8 test
+# lines were no worse than bf16's (README, The local speech server)
+BREEZE = {"mlx": "mlx-community/Breeze-TTS-2-mlx-4bit", "cuda": "BreezeBlue/Breeze-TTS-2"}
+VOICES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices")
+VOICE = "mika"  # a clip in VOICES, or a CustomVoice speaker: aiden, ryan, serena, ... (TTS_VOICE in .env; speech.py --voice)
+RATE = 24000  # Breeze TTS 2 and Qwen3-TTS speak at 24 kHz, the agent's TTS_SAMPLE_RATE default
 # every model call runs on this one thread: MLX arrays belong to the thread that made them, and one call at a time
 # keeps memory flat. ponytail: a transcription waits for a sentence of speech in progress; one thread per model if that bites
 WORKER = ThreadPoolExecutor(1)
@@ -41,8 +49,54 @@ def load_stt():
     return transcribe
 
 
-def load_tts(engine, name):
-    """-> speak(text, voice): an iterator of PCM chunks"""
+def load_breeze(engine, name, voice, clip):
+    """Breeze TTS 2 cloning clip.wav (its words in clip.txt) -> speak(text, voice), for that one voice"""
+    ref_text = open(clip + ".txt").read().strip()
+    if engine == "mlx":
+        import mlx.core as mx
+        from mlx_audio.tts.utils import load_model
+        mx.set_cache_limit(2 * 1024**3)  # MLX keeps freed buffers for reuse; uncapped, one voice process grew past 100 GB
+        model = load_model(name)
+
+        def make(text):
+            for r in model.generate(text=text, ref_audio=clip + ".wav", ref_text=ref_text, stream=True, streaming_interval=0.32):
+                yield pcm(r.audio)
+    else:  # the maker's code (github.com/breezeblue-ai/breeze-tts, not on PyPI): speech.sh puts it on PYTHONPATH
+        from pathlib import Path
+        from huggingface_hub import snapshot_download
+        from breeze_infer.runtime import load_runtime, update_generation_config_for_breeze
+        from breeze_infer.templates import get_template, prepare_inputs
+        from models.fast_streaming import FastBreezeStreamingRuntime, FastStreamingConfig
+        folder = Path(name if os.path.isdir(name) else snapshot_download(name))
+        tokenizer, model, codec = load_runtime(folder, device="cuda:0", attn_implementation="eager")
+        update_generation_config_for_breeze(model)
+        # as the maker's streaming API (breeze_infer/api.py) runs it: eager, its limits and repetition penalty
+        runtime = FastBreezeStreamingRuntime(model, codec, FastStreamingConfig(max_new_tokens=1500, max_seq_len=2048,
+                                                                              repetition_penalty=1.1), tokenizer=tokenizer)
+        assert runtime.sample_rate == RATE, runtime.sample_rate
+
+        def make(text):  # the whole sentence goes in, the audio streams out
+            request = {"id": "speech", "text": text, "speaker": "S0", "ref_audio_path": clip + ".wav", "ref_text": ref_text}
+            inputs = prepare_inputs(tokenizer, codec, model, [request], get_template("ref_clone_tata"), guidance_scale=1.0,
+                                    guidance_scale_ref=None, guidance_scale_ins=None)
+            for chunk in runtime.iter_audio_chunks(inputs):
+                yield pcm(chunk.audio)
+
+    def speak(text, asked):
+        if asked.lower() != voice.lower():
+            raise ValueError(f"Voice {asked!r}: this server speaks {voice}. Set TTS_VOICE={asked} and restart it for another voice")
+        yield from make(text)
+    for _ in speak("Okay.", voice):  # warm-up: the first sentence is slow, and the first sentence is the hello
+        pass
+    return speak
+
+
+def load_tts(engine, name, voice):
+    """-> speak(text, voice): an iterator of PCM chunks. A voice with a clip in VOICES: Breeze TTS 2; else a preset"""
+    clip = os.path.join(VOICES, voice.lower())
+    if os.path.exists(clip + ".wav"):
+        return load_breeze(engine, name or BREEZE[engine], voice, clip)
+    name = name or TTS[engine]
     if engine == "mlx":
         from mlx_audio.tts.utils import load_model
         model = load_model(name)
@@ -98,15 +152,18 @@ def app(transcribe, speak):
 
 
 async def main():
+    global VOICE
     p = argparse.ArgumentParser()
     p.add_argument("--engine", choices=("mlx", "cuda"), required=True)
     p.add_argument("--stt", action="store_true", help=f"load {STT} (int8)")
-    p.add_argument("--tts", nargs="?", const="", help="Qwen3-TTS CustomVoice weights for this engine: id or folder (blank: TTS)")
+    p.add_argument("--tts", nargs="?", const="", help="voice weights: id or folder (blank: BREEZE for a voice in voices/, else TTS)")
+    p.add_argument("--voice", default="", help=f"the voice served (blank: {VOICE})")
     p.add_argument("--port", type=int, default=8301)
     a = p.parse_args()
+    VOICE = a.voice.strip() or VOICE
     loop = asyncio.get_running_loop()
     transcribe = a.stt and await loop.run_in_executor(WORKER, load_stt)
-    speak = a.tts is not None and await loop.run_in_executor(WORKER, load_tts, a.engine, a.tts or TTS[a.engine])
+    speak = a.tts is not None and await loop.run_in_executor(WORKER, load_tts, a.engine, a.tts, VOICE)
     runner = web.AppRunner(app(transcribe, speak))
     await runner.setup()
     host = os.environ.get("HOST", "127.0.0.1")  # this computer only; docker sets 0.0.0.0 inside the container

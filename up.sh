@@ -21,7 +21,7 @@ eval "$(uv run python -c 'import os, platform, shlex, shutil; from dotenv import
 from kit.helpers import config, platform as pick
 cfg = config(os.environ)
 for k in ("MODEL_WEIGHTS", "MODEL_BASE_URL", "LIVEKIT_URL", "WEB_PORT"): print(k.lower() + "=" + shlex.quote(os.environ.get(k, "").strip()))
-for k in ("STT_PROVIDER", "TTS_PROVIDER", "TTS_MODEL"): print(k.lower() + "=" + shlex.quote(cfg[k]))
+for k in ("STT_PROVIDER", "TTS_PROVIDER", "TTS_MODEL", "TTS_VOICE"): print(k.lower() + "=" + shlex.quote(cfg[k]))
 for k in ("TP", "GPU_MEM", "ADAPTER", "HOST"):  # serve/vllm.sh reads these from the environment
     if os.environ.get(k): print("export " + k + "=" + shlex.quote(os.environ[k]))
 print("engine=" + (pick(platform.system(), platform.machine(), bool(shutil.which("nvidia-smi"))) or ""))')"
@@ -53,12 +53,12 @@ fi
 # local speech to text and voice: one server (serve/speech.py) on 8301 for whichever of the two is local
 set --
 [ "$stt_provider" = local ] && set -- --stt
-[ "$tts_provider" = local ] && set -- "$@" --tts "$tts_model"
+[ "$tts_provider" = local ] && set -- "$@" --tts "$tts_model" --voice "$tts_voice"
 if [ $# -gt 0 ]; then
   [ -n "$engine" ] || { echo "STT_PROVIDER or TTS_PROVIDER is local, but this is neither an Apple Silicon Mac nor a machine"
     echo "with nvidia-smi. Pick hosted providers in .env (see README, Choosing providers)."; exit 1; }
   start speech sh serve/speech.sh "$engine" "$@"
-  echo "waiting for local speech: the first start downloads about 3 GB"
+  echo "waiting for local speech: the first start downloads about 4 GB"
   t0=$SECONDS
   until curl -sf -m 5 http://127.0.0.1:8301/health >/dev/null; do
     kill -0 "${pids##* }" 2>/dev/null || { echo "the speech server stopped: see logs/speech.log"; exit 1; }

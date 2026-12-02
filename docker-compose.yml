@@ -40,10 +40,11 @@ services:
   speech:
     profiles: [nvidia]
     image: open-cascade
-    command: ["sh", "-c", "exec sh serve/speech.sh cuda --stt --tts \"$$TTS_MODEL\""]
+    command: ["sh", "-c", "exec sh serve/speech.sh cuda --stt --tts \"$$TTS_MODEL\" --voice \"$$TTS_VOICE\""]
     environment:
       HOST: 0.0.0.0
       TTS_MODEL: ${TTS_MODEL:-}
+      TTS_VOICE: ${TTS_VOICE:-}
     volumes: ["cache:/root/.cache"]
     deploy:
       resources:
