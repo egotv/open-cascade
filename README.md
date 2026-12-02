@@ -27,16 +27,19 @@ The docker path is checked by `docker compose config` and review; it has not bee
 
 This runs three containers from one image: `livekit` (a dev room server with the keys from `.env`), `agent`, and `web` (the page and its token).
 
-## Quick start without docker
+## Quick start without docker: one command
 
 You need [uv](https://docs.astral.sh/uv/) and `livekit-server` (`brew install livekit`, or the install script at https://docs.livekit.io/home/self-hosting/local/).
 
-1. `cp .env.example .env` and fill it in as above. Keep `LIVEKIT_URL=ws://127.0.0.1:7880`, `LIVEKIT_API_KEY=devkey`, `LIVEKIT_API_SECRET=secret`.
-2. `uv sync`
-3. Terminal 1: `livekit-server --dev` (dev keys `devkey` / `secret`, listens on 127.0.0.1:7880).
-4. Terminal 2: `uv run agent.py dev`
-5. Terminal 3: `uv run web/server.py`
-6. Open http://127.0.0.1:8080, paste a prompt and press Call.
+1. `cp .env.example .env`
+2. In `.env`, set `DEEPGRAM_API_KEY` and `CARTESIA_API_KEY` (or pick other providers) and `MODEL_WEIGHTS` (see [MODEL_WEIGHTS](#model_weights)). Keep the `LIVEKIT_` lines as they are.
+3. `./up.sh`
+4. Open http://127.0.0.1:8080, paste a prompt and press Call.
+
+`./up.sh` checks `.env`, then starts the model server (an Apple Silicon Mac: MLX; a machine with `nvidia-smi`: vLLM) and waits until it answers. The first start downloads the weights and takes minutes; it prints progress every 10 s. Then it starts `livekit-server --dev`, the agent and the page. Each writes to `logs/<name>.log`. Ctrl-C stops everything it started. If one of them stops, it stops the rest.
+With `MODEL_BASE_URL` set to your own endpoint, it starts no model server. With `LIVEKIT_URL` not local (LiveKit Cloud), it starts no room server.
+
+By hand, in four terminals: `sh serve/mlx/start.sh <MODEL_WEIGHTS>` (or `sh serve/vllm.sh <MODEL_WEIGHTS>`), `livekit-server --dev`, `uv run agent.py dev`, `uv run web/server.py`, with `MODEL_BASE_URL` and `MODEL_NAME` set as in "Getting a model endpoint".
 
 The web server prints an `InsecureKeyLengthWarning` for each token: that is the short dev secret `secret`, and it is fine on your own computer. Nothing needs `download-files`: the voice detector and the turn detector ship inside the installed packages.
 
@@ -47,7 +50,7 @@ The page's `/token` hands a room token to anyone who can reach it, which spends 
 
 ## LiveKit Cloud instead of a local room server
 
-Create a project at https://cloud.livekit.io. Put its URL (`wss://<project>.livekit.cloud`), API key and secret in `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`. Then skip the room server: without docker, run steps 4 and 5 only. With docker, also set `AGENT_LIVEKIT_URL` and `LIVEKIT_PUBLIC_URL` to the same `wss://` URL, and run `docker compose up --no-deps agent web` (no local room server).
+Create a project at https://cloud.livekit.io. Put its URL (`wss://<project>.livekit.cloud`), API key and secret in `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`. Then skip the room server: `./up.sh` does that by itself when `LIVEKIT_URL` is not local. With docker, also set `AGENT_LIVEKIT_URL` and `LIVEKIT_PUBLIC_URL` to the same `wss://` URL, and run `docker compose up --no-deps agent web` (no local room server).
 
 ## Choosing providers
 
@@ -74,20 +77,20 @@ A voice provider with its own LiveKit plugin: install the plugin and add two lin
 
 The agent talks to any OpenAI-compatible `/v1/chat/completions`. Set `MODEL_BASE_URL`, `MODEL_API_KEY` and `MODEL_NAME`. Temperature is 0.9. `MODEL_EXTRA_BODY` is added to every request; its default turns off Gemma 4's thinking (`chat_template_kwargs`), which vLLM and mlx_lm.server both accept.
 
-- **vLLM (NVIDIA):** `sh serve/vllm.sh <adapter folder>` serves `google/gemma-4-31B-it` with the call adapter as model `call` on port 8000. Then `MODEL_BASE_URL=http://<host>:8000/v1`, `MODEL_NAME=call`. The script's header says how to fit one GPU.
-- **MLX (Apple Silicon):** from the repo root:
-  ```sh
-  python3 -m venv venv && venv/bin/pip install mlx-lm==0.32.2
-  venv/bin/mlx_lm.convert --hf-path google/gemma-4-31B-it --mlx-path models/gemma-4-31b-mlx
-  venv/bin/mlx_lm.fuse --model models/gemma-4-31b-mlx --adapter-path <adapter folder> --save-path models/call-mlx
-  sh serve/mlx/start.sh models/call-mlx        # http://127.0.0.1:8201/v1
-  ```
-  Then `MODEL_BASE_URL=http://127.0.0.1:8201/v1` and `MODEL_NAME=default_model` (mlx_lm.server's name for the `--model` folder; any other name is loaded as a model of that name). `mlx_lm.fuse` takes an MLX adapter folder (`adapter_config.json` + `adapters.safetensors`); the published adapter's format is stated when it is out. Add `-q --q-bits 6` (or 4) to `mlx_lm.convert` for a smaller model. `serve/mlx/mlxserve.py` is mlx_lm.server with its prompt cache patched: each turn ends with a note after the caller's line, and stock mlx_lm.server then re-reads the whole prompt every turn.
+Both scripts take `MODEL_WEIGHTS`: a Hugging Face id (downloaded on first start into the Hugging Face cache) or a local folder. `./up.sh` runs the right one for you. Each makes its own Python environment with uv on first run.
+
+- **MLX (Apple Silicon):** `sh serve/mlx/start.sh <MODEL_WEIGHTS>` serves it on http://127.0.0.1:8201/v1. Then `MODEL_BASE_URL=http://127.0.0.1:8201/v1` and `MODEL_NAME=default_model` (mlx_lm.server's name for its `--model`, an id or a folder alike). `serve/mlx/mlxserve.py` is mlx_lm.server 0.32.2 with its prompt cache patched: each turn ends with a note after the caller's line, and stock mlx_lm.server then re-reads the whole prompt every turn.
+- **vLLM (NVIDIA):** `sh serve/vllm.sh <MODEL_WEIGHTS>` serves it as model `call` on port 8000, with vLLM 0.31.0. Then `MODEL_BASE_URL=http://<host>:8000/v1`, `MODEL_NAME=call`. Base model plus the LoRA adapter instead of merged weights: `ADAPTER=<id or folder> sh serve/vllm.sh google/gemma-4-31B-it`. The script's header says how to fit one GPU.
 - **Anything else** that speaks the OpenAI chat API: point `MODEL_BASE_URL` at it. Set `MODEL_EXTRA_BODY={}` if it rejects unknown fields.
 
 ## MODEL_WEIGHTS
 
-Hugging Face repo: to be published.
+The call model is Gemma 4 31B instruct with our call fine-tune merged in. Not published yet; it will be two Hugging Face repos:
+
+- `egotv/<name>-mlx-6bit` for a Mac: MLX, 6-bit, ready to serve (no convert or fuse step). About 23 GB of disk. Use a Mac with at least 48 GB of memory. 6-bit is the size we offer; we do not offer a smaller one.
+- `egotv/<name>` for NVIDIA: merged weights for vLLM.
+
+`MODEL_WEIGHTS` takes either id, or a local folder with the same files.
 
 ## Your prompt and what the engine adds
 
