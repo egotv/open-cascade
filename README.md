@@ -1,6 +1,6 @@
 # open-cascade
 
-A voice-call engine. Open the page, paste a prompt, press Call, and talk: the prompt is who answers. By default everything runs on your own computer, an Apple Silicon Mac or a Linux machine with an NVIDIA card: the room server, the model, speech to text and the voice. No accounts, no keys. Each part can be swapped for a hosted one in `.env` (Deepgram, Cartesia, ElevenLabs, OpenAI, LiveKit Cloud, any OpenAI-compatible model endpoint); those need your own accounts.
+A voice-call engine. Open the page, paste a prompt, press Call, and talk: the prompt is who answers. By default everything runs on your own computer, an Apple Silicon Mac or a Linux machine with an NVIDIA card: the room server, the model, speech to text and the voice. No accounts, no keys. The default voice, Mika on Breeze TTS 2, is for research and non-commercial use only (its weights' licence; see [Licences](#licences)); one setting, `TTS_PROVIDER`, swaps it for any other. Each part can be swapped for a hosted one in `.env` (Deepgram, Cartesia, ElevenLabs, OpenAI, LiveKit Cloud, any OpenAI-compatible model endpoint); those need your own accounts.
 
 The call model's weights are not published yet (see MODEL_WEIGHTS). Until they are, point `MODEL_BASE_URL` at any OpenAI-compatible chat model, and set `MODEL_EXTRA_BODY={}` if it rejects unknown fields.
 
@@ -27,7 +27,7 @@ You need [uv](https://docs.astral.sh/uv/) and `livekit-server`: on a Mac `brew i
 `./up.sh` checks `.env`, picks the platform (an Apple Silicon Mac: MLX; a machine with `nvidia-smi`: CUDA; anything else stops with a message), then starts and waits for each part:
 
 1. the model server (Mac: `serve/mlx/start.sh`; NVIDIA: `serve/vllm.sh`). The first start downloads the weights and takes minutes; it prints progress every 10 s.
-2. the local speech server (`serve/speech.sh`, port 8301): speech to text and the voice. The first start downloads about 3 GB.
+2. the local speech server (`serve/speech.sh`, port 8301): speech to text and the voice. The first start downloads about 4 GB (about 8.4 GB on NVIDIA).
 3. `livekit-server --dev`, the agent and the page.
 
 Each writes to `logs/<name>.log`. Ctrl-C stops everything it started. If one of them stops, it stops the rest.
@@ -41,7 +41,7 @@ The web server prints an `InsecureKeyLengthWarning` for each token: that is the 
 
 The same one command: `cp .env.example .env`, set `MODEL_WEIGHTS`, `./up.sh`. You need the NVIDIA driver (`nvidia-smi` works), uv and `livekit-server` (install script above). Nothing else is installed by hand: `serve/vllm.sh` and `serve/speech.sh` make their own Python environments with uv (vLLM 0.31.0; PyTorch 2.10 with CUDA 12.8 wheels for the voice).
 
-On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (default 0.80; set it in `.env`, as `TP`), the voice about 3 GB of the rest (not measured), speech to text runs on the CPU.
+On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (default 0.80; set it in `.env`, as `TP`), the voice the rest: Breeze TTS 2 needs about 7.7 GiB (the maker's figure; not measured here), so lower `GPU_MEM` on a card under 48 GB. Speech to text runs on the CPU.
 
 | GPU memory | build | status |
 |---|---|---|
@@ -88,11 +88,24 @@ Create a project at https://cloud.livekit.io. Put its URL (`wss://<project>.live
 | part | model | runs on | download | memory (makers' sizes; not measured) |
 |---|---|---|---|---|
 | speech to text | NVIDIA Parakeet TDT 0.6B v3, int8 ONNX ([onnx-asr](https://github.com/istupakov/onnx-asr)) | the CPU, both platforms | 0.67 GB | about 1 GB |
-| voice | Qwen3-TTS 12Hz 0.6B CustomVoice, bf16 | Mac: MLX ([mlx-audio](https://github.com/Blaizzy/mlx-audio)); NVIDIA: the GPU ([qwen-tts](https://github.com/QwenLM/Qwen3-TTS)) | 2.5 GB | about 3 GB |
+| voice (default, Mika) | Breeze TTS 2: Mac `mlx-community/Breeze-TTS-2-mlx-4bit`; NVIDIA `BreezeBlue/Breeze-TTS-2` (bf16) | Mac: MLX ([mlx-audio](https://github.com/Blaizzy/mlx-audio)); NVIDIA: the GPU ([the maker's code](https://github.com/breezeblue-ai/breeze-tts)) | Mac 3.0 GB; NVIDIA 7.7 GB | Mac: measured below; NVIDIA: about 7.7 GiB (maker's figure) |
+| voice (a preset instead) | Qwen3-TTS 12Hz 0.6B CustomVoice, bf16 | Mac: MLX (mlx-audio); NVIDIA: the GPU ([qwen-tts](https://github.com/QwenLM/Qwen3-TTS)) | 2.5 GB | about 3 GB |
 
 Speech to text is not streaming: LiveKit's voice detector waits for the caller to stop (0.55 s of quiet), then the turn's audio goes to the server, and its transcription time (a fraction of a second on a recent CPU, not measured) is added before the reply starts. On the Mac the voice streams as it is made; on NVIDIA each sentence comes whole.
 
-**The voice is provisional**, until a listener picks one. Voices (`TTS_VOICE`): `aiden` (default), `ryan`, `serena`, `vivian`, `ono_anna`, `sohee`, `uncle_fu`, `eric`, `dylan`. The bigger 1.7B CustomVoice (about 2 GB more): `TTS_MODEL=mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16` on a Mac, `TTS_MODEL=Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` on NVIDIA.
+**The default voice is Mika** (`TTS_VOICE=mika`, or blank): Breeze TTS 2 clones `serve/voices/mika.wav` (its words in `mika.txt`), a voice made with Breeze TTS 2 from a written description; no person's voice was recorded. Any `<name>.wav` (8-12 s of clean speech) with its exact words in `<name>.txt` that you put there is a voice the same way: `TTS_VOICE=<name>`. Use only a voice you have the right to use.
+
+**Breeze TTS 2 is for research and non-commercial use only.** Its weights (and the MLX ports) are under the BreezeBlue Research and Non-Commercial License 1.1, and so is what you make with them on your own machine; a commercial licence is only from BreezeBlue. For anything else, swap the voice with one setting: `TTS_PROVIDER=cartesia`, `elevenlabs`, `openai` or `openai-compatible` (your own server, below), or keep it local with a Qwen3-TTS preset voice (Apache-2.0): `TTS_VOICE=aiden`, `ryan`, `serena`, `vivian`, `ono_anna`, `sohee`, `uncle_fu`, `eric` or `dylan`. The server loads one voice model, for the voice it was started with; ask it for another and it answers 400.
+
+On a Mac the default is the 4-bit MLX port. Measured on an M5 Ultra (one process, the 8 test lines cloning Mika; first audio and real-time factor per line; word errors = Parakeet's transcript against the text, 83 words):
+
+| Breeze TTS 2 on MLX | memory after load | after 8 lines (peak) | first audio | real-time factor | word errors |
+|---|---|---|---|---|---|
+| 4-bit (default) | 3.6 GB | 5.8 GB (6.1) | 0.11-0.16 s | 0.26-0.29 | 1 |
+| 8-bit | 5.2 GB | 7.3 GB (7.6) | 0.13-0.19 s | 0.34-0.37 | 3 |
+| bf16 | 8.2 GB | 10.3 GB (10.5) | 0.14-0.24 s | 0.37-0.41 | 4 |
+
+Another size: `TTS_MODEL=mlx-community/Breeze-TTS-2-mlx-8bit` or `mlx-community/Breeze-TTS-2-mlx`. On NVIDIA the maker's code is fetched on first start (it is not on PyPI: `github.com/breezeblue-ai/breeze-tts` at commit `a43d19e7`, into `~/.cache/open-cascade/`), runs eager with PyTorch 2.9.1, and makes each sentence from the whole text; it has not been run on NVIDIA yet.
 
 ## Add your own TTS
 
@@ -173,4 +186,4 @@ The size and goodbye notes go in as a system message right after the caller's li
 
 ## Licences
 
-This repo is Apache-2.0 (`LICENSE`). The parts it installs or calls have their own licences, listed in `THIRD-PARTY.md`. Note that LiveKit's turn-detector model may only be used with LiveKit Agents, and the speech-to-text model is CC-BY-4.0 (credit NVIDIA when you ship it).
+This repo is Apache-2.0 (`LICENSE`). The parts it installs or calls have their own licences, listed in `THIRD-PARTY.md`. Note that LiveKit's turn-detector model may only be used with LiveKit Agents, and the speech-to-text model is CC-BY-4.0 (credit NVIDIA when you ship it). The default voice, Breeze TTS 2 (and `serve/voices/mika.wav`, made with it), is under the BreezeBlue Research and Non-Commercial License 1.1: research and non-commercial use only. That makes the default setup research and non-commercial; switch `TTS_PROVIDER` (or `TTS_VOICE` to a Qwen3-TTS preset) for anything else.

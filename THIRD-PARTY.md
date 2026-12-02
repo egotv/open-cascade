@@ -31,14 +31,16 @@ This repo's own code is Apache-2.0 (`LICENSE`). It installs, downloads or calls 
 | NVIDIA Parakeet TDT 0.6B v3 (`nvidia/parakeet-tdt-0.6b-v3`) and its ONNX export (`istupakov/parakeet-tdt-0.6b-v3-onnx`) | CC-BY-4.0 | Speech to text. Commercial use allowed; give credit to NVIDIA when you redistribute it |
 | onnx-asr | MIT | Runs Parakeet |
 | ONNX Runtime | MIT | |
-| Qwen3-TTS 12Hz CustomVoice 0.6B / 1.7B and the 12Hz speech tokenizer (`Qwen/...`, MLX ports `mlx-community/...`) | Apache-2.0 | The local voice |
-| mlx-audio | MIT | Runs the voice on a Mac |
-| qwen-tts | Apache-2.0 | Runs the voice on NVIDIA |
+| Breeze TTS 2 weights (`BreezeBlue/Breeze-TTS-2`) and their MLX ports (`mlx-community/Breeze-TTS-2-mlx-4bit`, `-8bit`, `-mlx`) | BreezeBlue Research and Non-Commercial License 1.1 | The default local voice. Research and non-commercial use only, outputs included; a commercial licence is only from BreezeBlue (https://breezeblue.ai, contact@breeze.blue). "Breeze TTS 2 is licensed under the BreezeBlue Research and Non-Commercial License Agreement. Copyright (c) 2026 RESONIA, INC. All Rights Reserved." |
+| Breeze TTS 2 inference code (`github.com/breezeblue-ai/breeze-tts`, commit a43d19e7) | Apache-2.0 | Runs the default voice on NVIDIA; fetched by `serve/speech.sh cuda`. Its audio tokenizer code is based on Qwen3-TTS (Apache-2.0) |
+| `serve/voices/mika.wav` (and `mika.txt`, its words) | BreezeBlue Research and Non-Commercial License 1.1 (an output of Breeze TTS 2) | The default voice's reference clip, made with Breeze TTS 2 from a written description; no recording of a person |
+| Qwen3-TTS 12Hz CustomVoice 0.6B / 1.7B and the 12Hz speech tokenizer (`Qwen/...`, MLX ports `mlx-community/...`) | Apache-2.0 | The preset local voices (`TTS_VOICE=aiden`, ...) |
+| mlx-audio | MIT | Runs the voice (Breeze TTS 2 or a preset) on a Mac |
+| qwen-tts | Apache-2.0 | Runs a preset voice on NVIDIA; Breeze TTS 2's code uses its audio tokenizer |
 | PyTorch | BSD-3-Clause | NVIDIA only |
 
 ## Voices you might plug in (not part of this repo)
 
 | Component | Licence | Notes |
 |---|---|---|
-| Breeze TTS 2 weights and their mlx ports | BreezeBlue Research and Non-Commercial License v1.1 | Not for commercial use. A commercial licence is only from BreezeBlue (https://breezeblue.ai, contact@breeze.blue) |
 | Kokoro-82M | Apache-2.0 | |
