@@ -122,9 +122,9 @@ The call model is Gemma 4 31B instruct with our call fine-tune merged in. Not pu
 - `egotv/<name>-mlx-4bit` for a Mac: MLX, ready to serve (no convert or fuse step). **4-bit is the recommended Mac build** (pending one listener's check). Built with `mlx_lm.convert -q --q-bits 4 --q-group-size 64` from the merged weights.
 - `egotv/<name>` for NVIDIA: merged weights for vLLM (FP8 at load). A 4-bit W4A16 build for 24 GB cards: not measured.
 
-The Mac builds, measured on an M3 Ultra on a 7-turn call (memory = the server's footprint):
+The Mac builds, measured on an M5 Ultra (memory = the model server's footprint; the peak is from a test driver that keeps 16 long prompts cached, more than a call does):
 
-| build | memory after load | peak while generating | decode tokens/s (median) | reply gap (median) |
+| build | memory after load | test-driver peak | decode tokens/s (median) | reply gap on a 7-turn call (median) |
 |---|---|---|---|---|
 | 4-bit (recommended) | 17 GB | 30 GB | 43.9 | 1.48 s |
 | 6-bit | 24 GB | 37 GB | 35.0 | 1.65 s |
@@ -134,11 +134,19 @@ A model judge comparing replies line by line found 4-bit no worse than 8-bit (4-
 
 ### What Mac you need
 
-| Mac memory | model build | with the local speech server | status |
+On a real 13-minute call with the 4-bit build, the whole stack (model server, agent, room server, page; hosted speech) peaked at **25.2 GB**, of which the model server was 24.5 GB: 17.6 GB of weights, the rest the cached call history (the server keeps up to 2 GB of older prompts, `--prompt-cache-bytes`) and working memory. The local speech server adds about 4 GB more (from file sizes; not measured yet).
+
+macOS lets the GPU use about three quarters of memory by default (measured: 28.1 GB of 36 GB on an M5 Max, 240 GB of 256 GB on an M5 Ultra; other sizes assume the same share).
+
+| Mac memory | 4-bit, hosted speech | 4-bit, local speech | status |
 |---|---|---|---|
-| TBD | 4-bit | TBD | to be measured |
-| TBD | 6-bit | TBD | to be measured |
-| TBD | 8-bit | TBD | to be measured |
+| 16 or 24 GB | does not fit (weights alone 17.6 GB, above the GPU limit) | does not fit | inferred |
+| 32 GB | no: GPU limit ~25 GB, 0.5 GB margin | no | inferred |
+| 36 GB | yes, tight: ~3.6 GB under the GPU limit | not measured | GPU limit measured, stack inferred |
+| 48 GB | yes | likely | inferred |
+| 64 GB and up | yes | yes | inferred; measured on 256 GB |
+
+6-bit and 8-bit need about 7 and 14 GB more than 4-bit.
 
 `MODEL_WEIGHTS` takes either id, or a local folder with the same files.
 
