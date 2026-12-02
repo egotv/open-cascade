@@ -3,8 +3,15 @@
 #   sh serve/vllm.sh <weights: Hugging Face id or folder> [port]      then MODEL_BASE_URL=http://<host>:8000/v1, MODEL_NAME=call
 #   ADAPTER=<id or folder> sh serve/vllm.sh google/gemma-4-31B-it      base model + the LoRA adapter, served as `call`
 # uv installs vLLM on first run; an id is downloaded on first start into the Hugging Face cache.
-# Needs two GPUs with 80 GB each (tensor parallel 2) as written. One GPU: --tensor-parallel-size 1
-# and a shorter --max-model-len. Drop the two fp8 lines on GPUs without FP8. It listens on this computer only; to serve other machines set HOST=0.0.0.0 and add --api-key <key>.
+# One GPU by default (TP=2 for two). Weights already quantized (config.json has quantization_config, e.g. a 4-bit W4A16
+# compressed-tensors build) load as they are; others are quantized to FP8 at load. vLLM's FP8 needs compute capability
+# 7.5+; cards without FP8 compute (Ampere: A100, A40, A6000, RTX 30xx) run it as Marlin weight-only FP8. The KV cache is
+# FP8 only on 8.9+ (Ada, Hopper, Blackwell): vLLM 0.31.0's Triton attention, which Gemma 4 uses there, refuses it below.
+# --max-model-len 16384: a call's prompt (the persona, up to 8000 characters) plus a long call's history, with room to
+# spare; it keeps the KV cache of one full-length call near 1 GB (FP8) so a 48 GB card serving FP8 weights still fits
+# several. Our 2 x 80 GB production setting was TP=2 and 65536.
+# GPU_MEM is the share of GPU memory vLLM takes (default 0.80); the rest is for the local voice (serve/speech.py, ~3 GB).
+# It listens on this computer only; to serve other machines set HOST=0.0.0.0 and add --api-key <key>.
 set -eu
 weights="$1" port="${2:-8000}"
 if [ -n "${ADAPTER:-}" ]; then
@@ -12,18 +19,26 @@ if [ -n "${ADAPTER:-}" ]; then
 else
   set -- --served-model-name call
 fi
+# already quantized? (read from config.json; an id's is fetched into the Hugging Face cache, where vLLM looks for it too)
+quantized=$(uv run --no-project --python 3.12 --with vllm==0.31.0 python -c 'import json, os, sys
+w = sys.argv[1]
+if not os.path.isdir(w):
+    from huggingface_hub import hf_hub_download
+    w = os.path.dirname(hf_hub_download(w, "config.json"))
+print(int("quantization_config" in json.load(open(os.path.join(w, "config.json")))))' "$weights")
+[ "$quantized" = 1 ] || set -- "$@" --quantization fp8
+cap=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | tr -d .)
+[ "$cap" -ge 89 ] && set -- "$@" --kv-cache-dtype fp8
 exec uv run --no-project --python 3.12 --with vllm==0.31.0 vllm serve "$weights" \
   --host "${HOST:-127.0.0.1}" --port "$port" \
-  --tensor-parallel-size 2 \
+  --tensor-parallel-size "${TP:-1}" \
   --dtype bfloat16 \
   --language-model-only \
-  --max-model-len 65536 \
+  --max-model-len 16384 \
   --max-num-batched-tokens 8192 \
-  --gpu-memory-utilization 0.80 \
+  --gpu-memory-utilization "${GPU_MEM:-0.80}" \
   --max-num-seqs 64 \
   --seed 42 \
   --enable-prefix-caching \
-  --quantization fp8 \
-  --kv-cache-dtype fp8 \
   --default-chat-template-kwargs '{"enable_thinking":false}' \
   "$@"
