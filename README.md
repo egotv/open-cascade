@@ -147,7 +147,7 @@ A model judge comparing replies line by line found 4-bit no worse than 8-bit (4-
 
 ### What Mac you need
 
-On a real 13-minute call with the 4-bit build, the whole stack (model server, agent, room server, page; hosted speech) peaked at **25.2 GB**, of which the model server was 24.5 GB: 17.6 GB of weights, the rest the cached call history (the server keeps up to 2 GB of older prompts, `--prompt-cache-bytes`) and working memory. The local speech server adds about 4 GB more (from file sizes; not measured yet).
+On a real 13-minute call with the 4-bit build, the whole stack (model server, agent, room server, page; hosted speech) peaked at **25.2 GB**, of which the model server was 24.5 GB: 17.6 GB of weights, the rest the cached call history (the server keeps up to 2 GB of older prompts, `--prompt-cache-bytes`) and working memory. With local speech (the default: Parakeet and Mika on Breeze TTS 2, 4-bit), a 14-minute call (82 caller lines) on the same build peaked at **29.7 GB** for the whole stack: model server 22.7 GB, speech server 6.7 GB, the rest under 0.5 GB each. Reply gap (caller's line end to the first audio of the reply) median 2.02 s, max 4.68 s; 5 of 82 lines got no reply of their own. Speech to text took 0.65 s after the caller stopped (median).
 
 macOS lets the GPU use about three quarters of memory by default (measured: 28.1 GB of 36 GB on an M5 Max, 240 GB of 256 GB on an M5 Ultra; other sizes assume the same share).
 
@@ -155,8 +155,8 @@ macOS lets the GPU use about three quarters of memory by default (measured: 28.1
 |---|---|---|---|
 | 16 or 24 GB | does not fit (weights alone 17.6 GB, above the GPU limit) | does not fit | inferred |
 | 32 GB | no: GPU limit ~25 GB, 0.5 GB margin | no | inferred |
-| 36 GB | yes, tight: ~3.6 GB under the GPU limit | not measured | GPU limit measured, stack inferred |
-| 48 GB | yes | likely | inferred |
+| 36 GB | yes, tight: ~3.6 GB under the GPU limit | unlikely: the stack peaked at 29.7 GB against a 28.1 GB GPU limit (part of the speech server is CPU memory) | GPU limit measured, stacks measured on 256 GB |
+| 48 GB | yes | yes: ~6 GB under a ~36 GB GPU limit | stacks measured on 256 GB, limit inferred |
 | 64 GB and up | yes | yes | inferred; measured on 256 GB |
 
 6-bit and 8-bit need about 7 and 14 GB more than 4-bit.
