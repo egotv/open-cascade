@@ -73,10 +73,15 @@ def app(transcribe, speak):
     async def speech(request):
         body = await request.json()
         chunks = iter(speak(body["input"], body.get("voice") or VOICE))
+        try:  # the first chunk before the 200: an unknown voice is an error the agent sees, not silence
+            chunk = await run(WORKER, next, chunks, None)
+        except ValueError as e:
+            return web.Response(status=400, text=str(e))
         out = web.StreamResponse(headers={"Content-Type": "audio/pcm"})
         await out.prepare(request)
-        while (chunk := await run(WORKER, next, chunks, None)) is not None:
+        while chunk is not None:
             await out.write(chunk)
+            chunk = await run(WORKER, next, chunks, None)
         await out.write_eof()
         return out
 
