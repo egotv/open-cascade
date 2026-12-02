@@ -1,4 +1,8 @@
 # docker compose up  ->  open http://localhost:8080 on this computer and press Call. Settings come from .env.
+# Linux with an NVIDIA card and the NVIDIA container toolkit: docker compose --profile nvidia up  also runs the local
+# speech server (speech) and the model (model, vLLM) in containers. On a Mac, run the speech server on the Mac itself
+# (MLX does not run in a container): sh serve/speech.sh mlx --stt --tts, with HOST=0.0.0.0 if docker cannot reach
+# 127.0.0.1, and STT_BASE_URL=http://host.docker.internal:8301/v1, TTS_BASE_URL=http://host.docker.internal:8301 in .env.
 # LiveKit Cloud instead of the local room server: set AGENT_LIVEKIT_URL and LIVEKIT_PUBLIC_URL to your wss:// URL
 # in .env, then: docker compose up --no-deps agent web
 services:
@@ -15,6 +19,10 @@ services:
     env_file: .env
     environment:
       LIVEKIT_URL: ${AGENT_LIVEKIT_URL:-ws://livekit:7880}
+      # blank in .env = the containers below (profile nvidia); set them in .env for servers elsewhere
+      MODEL_BASE_URL: ${MODEL_BASE_URL:-http://model:8000/v1}
+      STT_BASE_URL: ${STT_BASE_URL:-http://speech:8301/v1}
+      TTS_BASE_URL: ${TTS_BASE_URL:-http://speech:8301}
     # a model server on this machine is http://host.docker.internal:<port>/v1 from inside the container
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on: [livekit]
@@ -28,3 +36,34 @@ services:
       WEB_PORT: "8080"
     # published on this computer only: /token hands out room tokens to anyone who can reach it
     ports: ["127.0.0.1:8080:8080"]
+  # local speech to text and voice on the GPU (serve/speech.sh cuda); its packages and models are kept in the cache volume
+  speech:
+    profiles: [nvidia]
+    image: open-cascade
+    command: ["sh", "-c", "exec sh serve/speech.sh cuda --stt --tts \"$$TTS_MODEL\""]
+    environment:
+      HOST: 0.0.0.0
+      TTS_MODEL: ${TTS_MODEL:-}
+    volumes: ["cache:/root/.cache"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+  # the model, vLLM 0.31.0 on one GPU. VLLM_EXTRA_ARGS: --quantization fp8 unless set in .env; set it empty
+  # (VLLM_EXTRA_ARGS=) for weights already quantized (a 4-bit build), add --kv-cache-dtype fp8 on compute 8.9+
+  model:
+    profiles: [nvidia]
+    image: vllm/vllm-openai:v0.31.0
+    command: >-
+      ${MODEL_WEIGHTS:-set-MODEL_WEIGHTS-in-.env} --served-model-name call --host 0.0.0.0 --port 8000
+      --dtype bfloat16 --language-model-only --max-model-len 16384 --max-num-batched-tokens 8192
+      --gpu-memory-utilization ${GPU_MEM:-0.80} --max-num-seqs 64 --seed 42 --enable-prefix-caching
+      --default-chat-template-kwargs '{"enable_thinking":false}' ${VLLM_EXTRA_ARGS---quantization fp8}
+    ipc: host
+    volumes: ["cache:/root/.cache"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+volumes:
+  cache:

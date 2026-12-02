@@ -6,7 +6,7 @@
   GET  /health                   200 once the models are loaded.
 usage: python speech.py --engine mlx|cuda [--stt] [--tts [WEIGHTS]] [--port 8301]      (run by speech.sh)
        Only the halves asked for are loaded. The voice is the request's `voice`, else VOICE."""
-import argparse, asyncio, io, wave
+import argparse, asyncio, io, os, wave
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -104,8 +104,9 @@ async def main():
     speak = a.tts is not None and await loop.run_in_executor(WORKER, load_tts, a.engine, a.tts or TTS[a.engine])
     runner = web.AppRunner(app(transcribe, speak))
     await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", a.port).start()
-    print(f"speech server on http://127.0.0.1:{a.port}", flush=True)
+    host = os.environ.get("HOST", "127.0.0.1")  # this computer only; docker sets 0.0.0.0 inside the container
+    await web.TCPSite(runner, host, a.port).start()
+    print(f"speech server on http://{host}:{a.port}", flush=True)
     await asyncio.Event().wait()
 
 
