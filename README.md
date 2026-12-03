@@ -41,13 +41,15 @@ The web server prints an `InsecureKeyLengthWarning` for each token: that is the 
 
 The same one command: `cp .env.example .env`, set `MODEL_WEIGHTS`, `./up.sh`. You need the NVIDIA driver (`nvidia-smi` works), uv and `livekit-server` (install script above). Nothing else is installed by hand: `serve/vllm.sh` and `serve/speech.sh` make their own Python environments with uv (vLLM 0.31.0; PyTorch 2.9.1 with CUDA 12.8 wheels for the voice).
 
-On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (default 0.80; set it in `.env`, as `TP`), the voice the rest: Breeze TTS 2 needs about 7.7 GiB (the maker's figure; not measured here), so lower `GPU_MEM` on a card under 48 GB. Speech to text runs on the CPU.
+On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (default 0.80; set it in `.env`, as `TP`), the voice the rest: Breeze TTS 2 took up to 8.25 GiB on an A40. Speech to text runs on the CPU. `MAX_LEN` (default 16384) is the longest call in tokens; the FP8 weights take 30.6 GiB, and what is left after the voice holds the calls.
 
-| GPU memory | build | status |
-|---|---|---|
-| 80 GB (A100, H100) | merged weights, FP8 at load | not measured |
-| 48 GB (A40, A6000, L40S) | merged weights, FP8 at load | not measured |
-| 24 GB (RTX 4090, A10) | 4-bit W4A16: see MODEL_WEIGHTS, pending | not measured |
+| GPU memory | build | `.env` | measured (one GPU, a RunPod pod, Dec 2026) |
+|---|---|---|---|
+| 80 GB (A100, H100) | merged weights, FP8 at load | as the example | A100 SXM 80 GB: a 13-minute call, 82 of 82 caller lines answered, reply gap median 1.83 s (max 2.96 s), first audio from the voice 0.21 s, GPU peak 71.2 GiB; room for 35,148 tokens of calls (2.1 full-length calls) |
+| 48 GB (A40, A6000, L40S) | merged weights, FP8 at load | `MAX_LEN=2000` on Ampere (A40, A6000): only ~1.7 GiB is left for the calls, ~2,000 tokens, about 10-15 turns | A40 48 GB: a 3-minute call, 15 of 15 answered, reply gap median 2.17 s (max 4.21 s), first audio 0.20-0.27 s, GPU peak 44.3 GiB. An L40S (FP8 cache) holds about twice as much, not measured |
+| 24 GB (RTX 4090, A10) | 4-bit W4A16: see MODEL_WEIGHTS, pending | | not measured |
+
+First start on those pods: the model ready in 90-283 s (it compiles once), the speech server in 50-161 s (it downloads 8 GB the first time).
 
 FP8 needs compute capability 7.5 or newer. Cards without FP8 compute (Ampere: A100, A40, A6000) run FP8 weights as Marlin weight-only kernels. The FP8 KV cache is used only on 8.9 and newer (Ada, Hopper, Blackwell). Weights that are already quantized (`quantization_config` in their `config.json`) load as they are. `serve/vllm.sh` decides all three by itself. Two GPUs: `TP=2`.
 

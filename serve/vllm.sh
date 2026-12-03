@@ -11,7 +11,7 @@
 # not measured); a call that runs past it gets an error from vLLM. MAX_LEN sets it. One full-length call's KV cache:
 # 13.8 GiB in bf16 (measured, A40), about half in FP8; vLLM will not start if GPU_MEM leaves less. A 48 GB Ampere card
 # (A40, A6000) has 1.7 GiB left after the FP8 weights (30.6 GiB): MAX_LEN=2000. Our 2 x 80 GB production setting was TP=2 and 65536.
-# GPU_MEM is the share of GPU memory vLLM takes (default 0.80); the rest is for the local voice (serve/speech.py, ~3 GB).
+# GPU_MEM is the share of GPU memory vLLM takes (default 0.80); the rest is for the local voice (serve/speech.py: Breeze TTS 2 up to 8.25 GiB on an A40).
 # It listens on this computer only; to serve other machines set HOST=0.0.0.0 and add --api-key <key>.
 set -eu
 weights="$1" port="${2:-8000}"
