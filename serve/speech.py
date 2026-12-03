@@ -35,8 +35,16 @@ def pcm(audio):
 
 
 def load_stt():
-    import onnx_asr
-    asr = onnx_asr.load_model(STT, quantization="int8", providers=["CPUExecutionProvider"])
+    import onnx_asr, onnxruntime
+    # onnxruntime starts one thread per core of the host, also in a container held to a few CPUs (cgroup cpu.max), where
+    # they fight over the quota: on a 96-core RunPod host with 7.65 CPUs, 1.8 s per 3 s line; with 8 threads, 0.3 s
+    opts = onnxruntime.SessionOptions()
+    try:
+        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
+        opts.intra_op_num_threads = max(1, round(int(quota) / int(period)))
+    except (OSError, ValueError):  # no cgroup v2 limit ("max"), or not Linux: onnxruntime's default
+        pass
+    asr = onnx_asr.load_model(STT, quantization="int8", providers=["CPUExecutionProvider"], sess_options=opts)
 
     def transcribe(wav_bytes):
         with wave.open(io.BytesIO(wav_bytes)) as w:
