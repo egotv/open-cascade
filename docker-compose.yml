@@ -57,7 +57,7 @@ services:
     image: vllm/vllm-openai:v0.31.0
     command: >-
       ${MODEL_WEIGHTS:-set-MODEL_WEIGHTS-in-.env} --served-model-name call --host 0.0.0.0 --port 8000
-      --dtype bfloat16 --language-model-only --max-model-len 16384 --max-num-batched-tokens 8192
+      --dtype bfloat16 --language-model-only --max-model-len ${MAX_LEN:-16384} --max-num-batched-tokens 8192
       --gpu-memory-utilization ${GPU_MEM:-0.80} --max-num-seqs 64 --seed 42 --enable-prefix-caching
       --default-chat-template-kwargs '{"enable_thinking":false}' ${VLLM_EXTRA_ARGS---quantization fp8}
     ipc: host
