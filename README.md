@@ -1,8 +1,18 @@
 # open-cascade
 
-A voice-call engine. Open the page, paste a prompt, press Call, and talk: the prompt is who answers. By default everything runs on your own computer, an Apple Silicon Mac or a Linux machine with an NVIDIA card: the room server, the model, speech to text and the voice. No accounts, no keys. The default voice, Mika on Breeze TTS 2, is for research and non-commercial use only (its weights' licence; see [Licences](#licences)); `TTS_PROVIDER` (plus that provider's key or URL) swaps it for any other, and `TTS_VOICE=aiden` for a local Apache-2.0 voice. Each part can be swapped for a hosted one in `.env` (Deepgram, Cartesia, ElevenLabs, OpenAI, LiveKit Cloud, any OpenAI-compatible model endpoint); those need your own accounts.
+**Paste a prompt, press Call, and talk to it.** A whole voice call on your own computer: room server, speech to text, our open phone-call model ([{{NAME}}]({{HF_URL}}), Gemma 4 31B) and the voice. One command, an Apple Silicon Mac or a Linux machine with an NVIDIA card. No accounts, no keys.
 
-The call model's weights are not published yet (see MODEL_WEIGHTS). Until they are, point `MODEL_BASE_URL` at any OpenAI-compatible chat model, and set `MODEL_EXTRA_BODY={}` if it rejects unknown fields.
+[![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)]({{HF_URL}}) [![GGUF](https://img.shields.io/badge/-GGUF-475569?style=for-the-badge)]({{HF_URL}}-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
+
+{{VIDEO}}
+
+<p align="center"><img src="docs/speed.png" width="480" alt="Reply gap on whole calls: NVIDIA A100 80 GB 1.83 s, Mac Studio fully local 2.02 s, NVIDIA A40 48 GB 2.17 s; MLX 4-bit 17 GB at 43.9 tokens/s."></p>
+
+- **Talks like a call, not a chatbot.** The model is fine-tuned for short spoken replies. Your prompt is who answers: a pirate shopkeeper, an old friend, anyone you write.
+- **Fast on your own hardware.** A 13-minute call on one A100 80 GB: 82 of 82 lines answered, reply gap median 1.83 s. Fully local on a Mac Studio: 2.02 s, 29.7 GB peak for the whole stack.
+- **Every part swaps.** Deepgram, Cartesia, ElevenLabs, OpenAI, LiveKit Cloud or any OpenAI-compatible model, one line each in `.env`.
+
+The default voice, Mika on Breeze TTS 2, is for research and non-commercial use only (its weights' licence; see [Licences](#licences)); `TTS_PROVIDER` (plus that provider's key or URL) swaps it for any other, and `TTS_VOICE=aiden` for a local Apache-2.0 voice.
 
 Both quick starts run everything on one computer and you call from a browser on that same computer.
 
@@ -47,7 +57,7 @@ On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (d
 |---|---|---|---|
 | 80 GB (A100, H100) | merged weights, FP8 at load | as the example | A100 SXM 80 GB: a 13-minute call, 82 of 82 caller lines answered, reply gap median 1.83 s (max 2.96 s), first audio from the voice 0.21 s, GPU peak 71.2 GiB; room for 35,148 tokens of calls (2.1 full-length calls) |
 | 48 GB (A40, A6000, L40S) | merged weights, FP8 at load | `MAX_LEN=2000` on Ampere (A40, A6000): only ~1.7 GiB is left for the calls, ~2,000 tokens, about 10-15 turns | A40 48 GB: a 3-minute call, 15 of 15 answered, reply gap median 2.17 s (max 4.21 s), first audio 0.20-0.27 s, GPU peak 44.3 GiB. An L40S (FP8 cache) holds about twice as much, not measured |
-| 24 GB (RTX 4090, A10) | 4-bit W4A16: see MODEL_WEIGHTS, pending | | not measured |
+| 24 GB (RTX 4090, 3090, A10) | 4-bit W4A16 (`{{ORG}}/{{NAME}}-W4A16`) with hosted speech, or GGUF Q4_K_M in llama.cpp | `GPU_MEM=0.95`, `TTS_PROVIDER` and `STT_PROVIDER` hosted | the model alone (RTX PRO 6000 held to 22.9 GiB): weights 17.4 GiB, 12,966 tokens of context with one call at a time (`--max-num-seqs 1`); a whole call on a 24 GB card not measured |
 
 First start on those pods: the model ready in 90-283 s (it compiles once), the speech server in 50-161 s (it downloads 8 GB the first time).
 
@@ -132,16 +142,22 @@ Both scripts take `MODEL_WEIGHTS`: a Hugging Face id (downloaded on first start 
 
 ## MODEL_WEIGHTS
 
-The call model is Gemma 4 31B instruct with our call fine-tune merged in. Not published yet; it will be two Hugging Face repos:
+The call model is Gemma 4 31B instruct with our call fine-tune merged in, Apache-2.0: [{{NAME}}]({{HF_URL}}).
 
-- `egotv/<name>-mlx-4bit` for a Mac: MLX, ready to serve (no convert or fuse step). **4-bit is the recommended Mac build** (pending one listener's check). Built with `mlx_lm.convert -q --q-bits 4 --q-group-size 64` from the merged weights.
-- `egotv/<name>` for NVIDIA: merged weights for vLLM (FP8 at load). A 4-bit W4A16 build for 24 GB cards: not measured.
+| `MODEL_WEIGHTS` | for | size |
+|---|---|---|
+| `{{ORG}}/{{NAME}}-mlx-4bit` | a Mac (MLX, the default; no convert step) | 17.3 GB |
+| `{{ORG}}/{{NAME}}-mlx-6bit` | a Mac, optional | 24.9 GB |
+| `{{ORG}}/{{NAME}}` | NVIDIA, merged BF16 (vLLM, FP8 at load), 48 GB+ | 62.5 GB |
+| `{{ORG}}/{{NAME}}-FP8` | NVIDIA, prebuilt FP8, a smaller download | 33.3 GB |
+| `{{ORG}}/{{NAME}}-W4A16` | NVIDIA 24 GB cards (vLLM) | 19.1 GB |
+| `{{ORG}}/{{NAME}}-GGUF` | llama.cpp, LM Studio, Ollama (`MODEL_BASE_URL` at your llama-server) | 16.7-32.6 GB |
 
 The Mac builds, measured on an M5 Ultra (memory = the model server's footprint; the peak is from a test driver that keeps 16 long prompts cached, more than a call does):
 
 | build | memory after load | test-driver peak | decode tokens/s (median) | reply gap on a 7-turn call (median) |
 |---|---|---|---|---|
-| 4-bit (recommended) | 17 GB | 30 GB | 43.9 | 1.48 s |
+| 4-bit (default) | 17 GB | 30 GB | 43.9 | 1.48 s |
 | 6-bit | 24 GB | 37 GB | 35.0 | 1.65 s |
 | 8-bit | 31 GB | 45 GB | 24.4 | 1.76 s |
 
