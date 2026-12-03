@@ -66,13 +66,22 @@ def load_breeze(engine, name, voice, clip):
         from huggingface_hub import snapshot_download
         from breeze_infer.runtime import load_runtime, update_generation_config_for_breeze
         from breeze_infer.templates import get_template, prepare_inputs
+        from dataclasses import replace
+        from models import fast_streaming
         from models.fast_streaming import FastBreezeStreamingRuntime, FastStreamingConfig
+        from models.warmup_profile import load_warmup_profile
         folder = Path(name if os.path.isdir(name) else snapshot_download(name))
         tokenizer, model, codec = load_runtime(folder, device="cuda:0", attn_implementation="eager")
         update_generation_config_for_breeze(model)
-        # as the maker's streaming API (breeze_infer/api.py) runs it: eager, its limits and repetition penalty
-        runtime = FastBreezeStreamingRuntime(model, codec, FastStreamingConfig(max_new_tokens=1500, max_seq_len=2048,
-                                                                              repetition_penalty=1.1), tokenizer=tokenizer)
+        # as the maker's streaming API (breeze_infer/api.py) runs it: its limits and repetition penalty, plus two of its fast
+        # stages (CUDA graphs for the backbone decode step and the depth decoder), warmed up from its own profile. Measured
+        # on an A40: eager makes audio 2.3x slower than it plays (first audio 0.45 s); these two: real-time factor 0.6-0.8,
+        # first audio 0.15-0.19 s, peak 8.25 GiB, 33 s more to start. All fast stages (--fast-all): 0.54, but 26.9 GiB.
+        runtime = FastBreezeStreamingRuntime(model, codec, FastStreamingConfig(
+            max_new_tokens=1500, max_seq_len=2048, repetition_penalty=1.1, fast_backbone_decode=True, fast_depth_decoder=True),
+            tokenizer=tokenizer)
+        profile = load_warmup_profile(Path(fast_streaming.__file__).parents[1] / "configs" / "fast.json")
+        runtime.warmup_from_profile(replace(profile, codec_chunk_frames=runtime.codec_chunk_frames))
         assert runtime.sample_rate == RATE, runtime.sample_rate
 
         def make(text):  # the whole sentence goes in, the audio streams out
