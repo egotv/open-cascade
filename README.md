@@ -6,9 +6,9 @@
 
 {{VIDEO}}
 
-<p align="center"><img src="docs/quality.png" width="420" alt="AI judge against real phone-call turns: our replies picked over GPT-Live 72% and over base Gemma 4 31B 68%; could pass as a real turn: ours 82%, GPT-Live 32%."> <img src="docs/speed.png" width="420" alt="Reply time on a call: GPT-Live 1.79 s, NVIDIA A100 80 GB 1.83 s, Mac Studio fully local 2.02 s, NVIDIA A40 48 GB 2.17 s."></p>
+<p align="center"><img src="docs/quality.png" width="420" alt="AI judge comparing replies with lines real people said on recorded phone calls: our replies picked over GPT-Live 72% and over base Gemma 4 31B 68%; replies it said could have come from a real person: ours 82%, GPT-Live 32%."> <img src="docs/speed.png" width="420" alt="Reply time on a call: GPT-Live 1.79 s, NVIDIA A100 80 GB 1.83 s, Mac Studio fully local 2.02 s, NVIDIA A40 48 GB 2.17 s."></p>
 
-- **An AI judge picked our replies over GPT-Live's 72% of the time** on the same caller lines (77 replies, 10 calls; it compares each reply with real phone-call turns, so it measures sounding like people, not which one a person would pick). Reply time was about the same: 1.79 s for GPT-Live, 1.83 s for ours on an A100 and 2.02 s fully local on a Mac Studio. GPT-Live runs only on OpenAI's API.
+- **An AI judge picked our replies over GPT-Live's 72% of the time** on the same caller lines (77 caller lines, 10 calls; it reads each reply beside lines real people said on recorded phone calls, so it measures sounding like people, not which reply a person would pick). Reply time was about the same: 1.79 s for GPT-Live, 1.83 s for ours on an A100 and 2.02 s fully local on a Mac Studio. GPT-Live runs only on OpenAI's API.
 - **The whole call runs on your machine.** On an A100, a 13-minute call answered 82 of 82 caller lines, with a 1.83 s median reply gap. On a Mac Studio M5 Ultra, a 14-minute call had a 2.02 s median gap and a 29.7 GB peak for the whole stack.
 - **Every part can be swapped in `.env`.** Deepgram, Cartesia, ElevenLabs, OpenAI, LiveKit Cloud or any OpenAI-compatible model, one line each. Whatever you write in the prompt is the character that picks up: a pirate shopkeeper, an old friend, anyone.
 
