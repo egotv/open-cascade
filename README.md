@@ -1,16 +1,16 @@
 # open-cascade
 
-**Paste a prompt, press Call, and talk to it.** A whole voice call on your own computer: room server, speech to text, our open phone-call model ([{{NAME}}]({{HF_URL}}), Gemma 4 31B) and the voice. One command, an Apple Silicon Mac or a Linux machine with an NVIDIA card. No accounts, no keys.
+**An open-source engine for speech-to-speech calls that runs on local models only.** LiveKit runs the room, NVIDIA Parakeet turns speech into text, our phone-call model ([{{NAME}}]({{HF_URL}}), a Gemma 4 31B fine-tune) writes the replies and Breeze TTS 2 speaks them. One command starts it all on an Apple Silicon Mac or a Linux machine with an NVIDIA card, with no accounts or keys. Paste a prompt, press Call and talk.
 
 [![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)]({{HF_URL}}) [![GGUF](https://img.shields.io/badge/-GGUF-475569?style=for-the-badge)]({{HF_URL}}-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
 
 {{VIDEO}}
 
-<p align="center"><img src="docs/speed.png" width="480" alt="Reply gap on whole calls: NVIDIA A100 80 GB 1.83 s, Mac Studio fully local 2.02 s, NVIDIA A40 48 GB 2.17 s; MLX 4-bit 17 GB at 43.9 tokens/s."></p>
+<p align="center"><img src="docs/quality.png" width="420" alt="AI judge against real phone-call turns: our replies picked over GPT-Live 72% and over base Gemma 4 31B 68%; could pass as a real turn: ours 82%, GPT-Live 32%."> <img src="docs/speed.png" width="420" alt="Reply time on a call: GPT-Live 1.79 s, NVIDIA A100 80 GB 1.83 s, Mac Studio fully local 2.02 s, NVIDIA A40 48 GB 2.17 s."></p>
 
-- **Talks like a call, not a chatbot.** The model is fine-tuned for short spoken replies. Your prompt is who answers: a pirate shopkeeper, an old friend, anyone you write.
-- **Fast on your own hardware.** A 13-minute call on one A100 80 GB: 82 of 82 lines answered, reply gap median 1.83 s. Fully local on a Mac Studio: 2.02 s, 29.7 GB peak for the whole stack.
-- **Every part swaps.** Deepgram, Cartesia, ElevenLabs, OpenAI, LiveKit Cloud or any OpenAI-compatible model, one line each in `.env`.
+- **An AI judge picked our replies over GPT-Live's 72% of the time** on the same caller lines (77 replies, 10 calls; it compares each reply with real phone-call turns, so it measures sounding like people, not which one a person would pick). Reply time was about the same: 1.79 s for GPT-Live, 1.83 s for ours on an A100 and 2.02 s fully local on a Mac Studio. GPT-Live runs only on OpenAI's API.
+- **The whole call runs on your machine.** On an A100, a 13-minute call answered 82 of 82 caller lines, with a 1.83 s median reply gap. On a Mac Studio M5 Ultra, a 14-minute call had a 2.02 s median gap and a 29.7 GB peak for the whole stack.
+- **Every part can be swapped in `.env`.** Deepgram, Cartesia, ElevenLabs, OpenAI, LiveKit Cloud or any OpenAI-compatible model, one line each. Your prompt is who answers: a pirate shopkeeper, an old friend, anyone you write.
 
 The default voice, Mika on Breeze TTS 2, is for research and non-commercial use only (its weights' licence; see [Licences](#licences)); `TTS_PROVIDER` (plus that provider's key or URL) swaps it for any other, and `TTS_VOICE=aiden` for a local Apache-2.0 voice.
 
