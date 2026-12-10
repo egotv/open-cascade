@@ -66,7 +66,7 @@ command -v uv >/dev/null || need uv "curl -LsSf https://astral.sh/uv/install.sh 
 
 mkdir -p logs
 pids=""
-stop() { trap - EXIT INT TERM; for p in $pids; do kill -TERM -- "-$p" 2>/dev/null || true; done; wait 2>/dev/null; }
+stop() { trap - EXIT INT TERM HUP; for p in $pids; do kill -TERM -- "-$p" 2>/dev/null || true; done; wait 2>/dev/null; }
 trap stop EXIT
 trap exit INT TERM HUP
 # each process started gets its own process group (set -m around the &), so stop() takes its children too
