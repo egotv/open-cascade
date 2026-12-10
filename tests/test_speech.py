@@ -65,6 +65,26 @@ def test_wav_to_float():
     assert speech.pcm([1.5, -1.0, 0.0]) == b"\xff\x7f\x01\x80\0\0"
 
 
+def test_empty_result_is_asked_again_with_silence_around_it():
+    """Parakeet gives "" for some cuts of one short word; the server asks again once with 0.25 s of silence each side"""
+    import io, wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+        w.writeframes(b"\0\x40" * 1600)
+    got = []
+    answers = iter(["", "Hey."])
+    speech_asr = type("A", (), {"recognize": lambda self, a, sample_rate: got.append(a) or next(answers)})()
+    sys.modules["onnx_asr"] = type(sys)("onnx_asr")
+    sys.modules["onnx_asr"].load_model = lambda *a, **k: speech_asr
+    try:
+        assert speech.load_stt()(buf.getvalue()) == "Hey."
+    finally:
+        del sys.modules["onnx_asr"]
+    assert [len(a) for a in got] == [1600, 1600 + 2 * 4000]  # padded with 0.25 s of zeros each side
+    assert abs(got[1][:4000]).max() == 0 and abs(got[1][-4000:]).max() == 0 and got[1][4000] == 0.5
+
+
 def test_mika_loads_breeze_with_the_shipped_clip_and_a_preset_loads_customvoice(monkeypatch, tmp_path):
     """load_tts with stand-in MLX modules: mika -> Breeze TTS 2 (4-bit) cloning serve/voices/mika.*, 2 GiB cache cap,
     a warm-up; any other clip in voices/ per request, with no reload; a description -> Breeze's voice design (CFG 4);

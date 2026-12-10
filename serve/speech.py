@@ -59,7 +59,12 @@ def load_stt():
         if width != 2:
             raise ValueError("send 16-bit WAV")
         audio = np.frombuffer(frames, np.int16).reshape(-1, channels).mean(axis=1).astype(np.float32) / 32768
-        return asr.recognize(audio, sample_rate=rate) if len(audio) else ""
+        if not len(audio):
+            return ""
+        # Parakeet returns nothing for some cuts of one short word ("Hey." in 1.4 s: 7 of 19 cuts empty, 10 Dec); the
+        # same cut with 0.25 s of silence on each side: 0 of 19. So an empty result is asked again once, padded.
+        pad = np.zeros(rate // 4, np.float32)
+        return asr.recognize(audio, sample_rate=rate) or asr.recognize(np.concatenate([pad, audio, pad]), sample_rate=rate)
     return transcribe
 
 
