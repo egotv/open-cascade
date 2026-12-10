@@ -26,20 +26,31 @@ agent.py:  VAD -> turn detector -> speech to text -> the model (/v1/chat/complet
                                                          ^ your prompt from the page + per-turn call notes (kit/)
 ```
 
-## Quick start: one command (Mac or Linux with NVIDIA)
+## Quick start: one command
 
-You need [uv](https://docs.astral.sh/uv/) and `livekit-server`: on a Mac `brew install livekit`, on Linux `curl -sSL https://get.livekit.io | bash` (https://docs.livekit.io/home/self-hosting/local/).
+```sh
+git clone {{GITHUB_URL}} && cd open-cascade && ./up.sh
+```
 
-1. `cp .env.example .env`
-2. In `.env`, set `MODEL_WEIGHTS` (see [MODEL_WEIGHTS](#model_weights)). Nothing else.
-3. `./up.sh`
-4. Open http://127.0.0.1:8080, paste a prompt and press Call. Headphones help.
+Then open http://127.0.0.1:8080, paste a prompt and press Call. Headphones help. An AI coding agent setting this up for you: point it at [AGENTS.md](AGENTS.md).
 
-`./up.sh` checks `.env`, picks the platform (an Apple Silicon Mac: MLX; a machine with `nvidia-smi`: CUDA; anything else stops with a message), then starts and waits for each part:
+On first run `./up.sh` makes `.env` from `.env.example`, shows the licence notice once (accept; use the Apache-2.0 voice `aiden` instead of Breeze TTS 2; or quit; kept in `.env` as `ACCEPT_LICENCES=1`), installs `uv` and `livekit-server` with their makers' installers if they are missing (`NO_INSTALL=1` prints the command and stops instead), picks the model build for this computer when `MODEL_WEIGHTS` is blank and says why, and checks memory and disk before any download. Then it starts and waits for each part:
 
 1. the model server (Mac: `serve/mlx/start.sh`; NVIDIA: `serve/vllm.sh`). The first start downloads the weights and takes minutes; it prints progress every 10 s.
 2. the local speech server (`serve/speech.sh`, port 8301): speech to text and the voice. The first start downloads about 4 GB (about 8.4 GB on NVIDIA).
 3. `livekit-server --dev`, the agent and the page.
+
+Running it again skips what is done and does not ask again. In a script: `ACCEPT_LICENCES=1 ./up.sh`, once you have read the notice.
+
+| this computer | what `./up.sh` does |
+|---|---|
+| Apple Silicon Mac, 64 GB+ | everything local, 6-bit model |
+| Apple Silicon Mac, 48 GB | everything local, 4-bit model |
+| Apple Silicon Mac, 36 GB | 4-bit model local; it asks for hosted speech in `.env` |
+| Linux, NVIDIA 80 GB / 48 GB | everything local, merged weights (48 GB: `MAX_LEN=2000`) |
+| Linux, NVIDIA 24 GB | 4-bit W4A16 model local; it asks for hosted speech |
+| smaller, an Intel Mac, Linux without NVIDIA | it says how to point `MODEL_BASE_URL` at a hosted model and pick hosted speech; the room server, agent and page still run here |
+| Windows | in WSL2 (Ubuntu), the same command |
 
 Each writes to `logs/<name>.log`. Ctrl-C stops everything it started. If one of them stops, it stops the rest.
 With `MODEL_BASE_URL` set to your own endpoint, it starts no model server. With hosted speech providers, it starts no speech server. With `LIVEKIT_URL` not local (LiveKit Cloud), it starts no room server.
@@ -50,7 +61,7 @@ The web server prints an `InsecureKeyLengthWarning` for each token: that is the 
 
 ## Linux with an NVIDIA card
 
-The same one command: `cp .env.example .env`, set `MODEL_WEIGHTS`, `./up.sh`. You need the NVIDIA driver (`nvidia-smi` works), uv and `livekit-server` (install script above). Nothing else is installed by hand: `serve/vllm.sh` and `serve/speech.sh` make their own Python environments with uv (vLLM 0.31.0; PyTorch 2.9.1 with CUDA 12.8 wheels for the voice).
+The same one command, `./up.sh`. You need the NVIDIA driver (`nvidia-smi` works); `./up.sh` installs uv and `livekit-server` if missing. Nothing else is installed by hand: `serve/vllm.sh` and `serve/speech.sh` make their own Python environments with uv (vLLM 0.31.0; PyTorch 2.9.1 with CUDA 12.8 wheels for the voice).
 
 On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (default 0.80; set it in `.env`, as `TP`), the voice the rest: Breeze TTS 2 took up to 8.25 GiB on an A40. Speech to text runs on the CPU. `MAX_LEN` (default 16384) is the longest call in tokens; the FP8 weights take 30.6 GiB, and what is left after the voice holds the calls.
 
@@ -205,4 +216,4 @@ The size and goodbye notes go in as a system message right after the caller's li
 
 ## Licences
 
-This repo is Apache-2.0 (`LICENSE`). The parts it installs or calls have their own licences, listed in `THIRD-PARTY.md`. Note that LiveKit's turn-detector model may only be used with LiveKit Agents, and the speech-to-text model is CC-BY-4.0 (credit NVIDIA when you ship it). The default voice, Breeze TTS 2 (and `serve/voices/mika.wav`, made with it), is under the BreezeBlue Research and Non-Commercial License 1.1: research and non-commercial use only. That makes the default setup research and non-commercial; switch `TTS_PROVIDER` (or `TTS_VOICE` to a Qwen3-TTS preset) for anything else.
+This repo is Apache-2.0 (`LICENSE`). The parts it installs or calls have their own licences, listed in `THIRD-PARTY.md`. `./up.sh` shows the parts with terms you must respect once, before anything downloads, and asks you to accept them, switch to the Apache-2.0 voice `aiden`, or quit. Note that LiveKit's turn-detector model may only be used with LiveKit Agents, and the speech-to-text model is CC-BY-4.0 (credit NVIDIA when you ship it). The default voice, Breeze TTS 2 (and `serve/voices/mika.wav`, made with it), is under the BreezeBlue Research and Non-Commercial License 1.1: research and non-commercial use only. That makes the default setup research and non-commercial; switch `TTS_PROVIDER` (or `TTS_VOICE` to a Qwen3-TTS preset) for anything else.

@@ -20,7 +20,7 @@ This repo's own code is Apache-2.0 (`LICENSE`). It installs, downloads or calls 
 | Component | Licence | Notes |
 |---|---|---|
 | Gemma 4 (`google/gemma-4-31B-it`) | Apache-2.0 | The base model |
-| The call LoRA adapter | To be stated when the weights are published | Not published yet |
+| The call model `{{ORG}}/{{NAME}}` (Gemma 4 31B with our call fine-tune merged in), its builds (MLX 4/6-bit, FP8, W4A16, GGUF) and the LoRA adapter | Apache-2.0 | Like the base model. The default voice's licence does not apply to the model |
 | vLLM | Apache-2.0 | `serve/vllm.sh` |
 | mlx-lm | MIT, Copyright (c) 2023 Apple Inc. | `serve/mlx/mlxserve.py` patches mlx_lm.server at run time |
 
