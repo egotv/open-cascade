@@ -3,7 +3,7 @@
 size_note: the reply-length note put after each caller line (BANDS and the seeded band draw). It gives no note when the
 moment has a job: a goodbye, a hang-up threat, rudeness, a request. HELLO opens the call, GOODBYE answers a goodbye,
 and a quiet line gets NEXT_WORD, then CHECK_IN, then GIVE_UP."""
-import hashlib, json, random, re
+import hashlib, json, os, random, re
 from pathlib import Path
 
 KIT = Path(__file__).parent
@@ -159,3 +159,98 @@ def platform(system, machine, nvidia):
     if system == "Darwin" and machine == "arm64":
         return "mlx"
     return "cuda" if nvidia else None
+
+
+# The published builds ./up.sh picks from when MODEL_WEIGHTS is blank, with their download size in GB (README, MODEL_WEIGHTS)
+BUILDS = {"mlx-4bit": ("{{ORG}}/{{NAME}}-mlx-4bit", 17.3), "mlx-6bit": ("{{ORG}}/{{NAME}}-mlx-6bit", 24.9),
+          "merged": ("{{ORG}}/{{NAME}}", 62.5), "W4A16": ("{{ORG}}/{{NAME}}-W4A16", 19.1)}
+# download sizes of the local speech models in GB (serve/speech.sh): Parakeet; Breeze TTS 2 on a Mac (4-bit), on NVIDIA (bf16);
+# a Qwen3-TTS preset voice
+SPEECH_GB = {"stt": 0.67, "mlx": 3.0, "cuda": 7.7, "preset": 2.5}
+HOSTED_SPEECH = ("In .env set hosted speech: STT_PROVIDER=deepgram with DEEPGRAM_API_KEY, and TTS_PROVIDER=cartesia with "
+                 "CARTESIA_API_KEY (or openai, elevenlabs; README, Choosing providers). Then ./up.sh again.")
+HOSTED = ("Run the model somewhere else and the rest here: in .env set MODEL_BASE_URL to any OpenAI-compatible /v1 endpoint "
+          "(a hosted API or your own server), with MODEL_API_KEY and MODEL_NAME. " + HOSTED_SPEECH +
+          " The room server, the agent and the page still run on this computer.")
+
+
+def pick_weights(engine, mem_gb, gpu_gb, local_speech):
+    """The build for this machine when MODEL_WEIGHTS is blank -> (BUILDS key, why, settings ./up.sh sets unless already set).
+    Key None: no local route, and why says what to do. engine: platform(); mem_gb: memory (a Mac); gpu_gb: the first GPU's
+    memory (NVIDIA); local_speech: STT_PROVIDER or TTS_PROVIDER is local. Limits: README, What Mac you need and the NVIDIA table."""
+    mem, gpu = f"{mem_gb:.0f} GB of memory", f"a {gpu_gb:.0f} GB GPU"
+    if engine == "mlx":
+        if mem_gb >= 64:
+            return "mlx-6bit", f"{mem}: room for the 6-bit build (a whole call peaks near 37 GB)", {}
+        if mem_gb >= 48 or (mem_gb >= 36 and not local_speech):
+            return "mlx-4bit", f"{mem}: the 4-bit build (a whole call with local speech peaked at 29.7 GB)", {}
+        if mem_gb >= 36:
+            return None, (f"{mem}: the 4-bit model fits only with hosted speech (with local speech a call peaked at 29.7 GB, "
+                          "and macOS lets the GPU use about 28 GB of 36). " + HOSTED_SPEECH), {}
+        return None, (f"{mem}: too little for the model here (17.6 GB of weights; macOS lets the GPU use about three "
+                      "quarters of memory). " + HOSTED), {}
+    if engine == "cuda":
+        if gpu_gb >= 70:
+            return "merged", f"{gpu}: the merged weights, FP8 at load", {}
+        if gpu_gb >= 44:  # a 48 GB card shows about 45 GiB
+            return "merged", f"{gpu}: the merged weights, FP8 at load, calls up to 2,000 tokens (about 1.7 GiB is left for them)", \
+                {"MAX_LEN": "2000"}
+        if gpu_gb >= 22:
+            if local_speech:
+                return None, f"{gpu}: the 4-bit model fits, the local voice beside it does not. " + HOSTED_SPEECH, {}
+            return "W4A16", f"{gpu}: the 4-bit W4A16 build", {"GPU_MEM": "0.95"}
+        return None, f"{gpu}: too little for the model (the 4-bit build is 17.4 GiB of weights). " + HOSTED, {}
+    return None, HOSTED, {}
+
+
+# what serve/speech.sh downloads on first start: (Hugging Face repo, GB)
+STT_REPO = ("istupakov/parakeet-tdt-0.6b-v3-onnx", 0.67)
+VOICE_REPO = {("mlx", "breeze"): ("mlx-community/Breeze-TTS-2-mlx-4bit", 3.0), ("cuda", "breeze"): ("BreezeBlue/Breeze-TTS-2", 7.7),
+              ("mlx", "preset"): ("mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16", 2.5),
+              ("cuda", "preset"): ("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", 2.5)}
+ENVS_GB = {"mlx": 1, "cuda": 10}  # ponytail: rough size of the Python environments uv makes on first run (vLLM, PyTorch), not measured
+LOCAL_MODEL_URLS = ("", "http://127.0.0.1:8000/v1", "http://127.0.0.1:8201/v1")
+
+
+def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
+    """What ./up.sh runs on this computer -> (weights, lines to print, settings to export, why it stops or None).
+    env: os.environ after .env; engine: platform(); mem_gb: memory; gpu_gb: the first GPU's memory (0: none); free_gb: free
+    disk where the downloads go; cached(repo): already in the Hugging Face cache. MODEL_WEIGHTS, when set, always wins."""
+    cfg = config(env)
+    weights = (env.get("MODEL_WEIGHTS") or "").strip()
+    local_model = (env.get("MODEL_BASE_URL") or "").strip() in LOCAL_MODEL_URLS
+    stt, tts = cfg["STT_PROVIDER"] == "local", cfg["TTS_PROVIDER"] == "local"
+    lines, exports, get = [], {}, []
+    if (local_model or stt or tts) and not engine:
+        return None, lines, {}, ("This computer is neither an Apple Silicon Mac nor has an NVIDIA GPU (nvidia-smi), so the "
+                                 "model and the local speech cannot run here. " + HOSTED)
+    if local_model:
+        if weights:
+            lines.append(f"model: {weights} (MODEL_WEIGHTS)")
+        else:
+            key, why, exports = pick_weights(engine, mem_gb, gpu_gb, stt or tts)
+            if not key:
+                return None, lines, {}, why
+            weights = BUILDS[key][0]
+            exports = {k: v for k, v in exports.items() if not env.get(k)}
+            lines.append(f"model: {weights}. {why}. MODEL_WEIGHTS in .env picks another.")
+        if "{{" in weights:
+            return None, lines, {}, ("The published weights are not named yet in this copy ({{ORG}}/{{NAME}}). Set MODEL_WEIGHTS "
+                                     "in .env to a Hugging Face id or a local folder.")
+        if not os.path.isdir(weights):
+            get.append((weights, {w: gb for w, gb in BUILDS.values()}.get(weights)))
+    if stt:
+        get.append(STT_REPO)
+    if tts:
+        voice = (cfg["TTS_VOICE"] or "mika").lower()
+        kind = "breeze" if (KIT.parent / "serve" / "voices" / f"{voice}.wav").exists() else "preset"
+        get.append((cfg["TTS_MODEL"], None) if cfg["TTS_MODEL"] else VOICE_REPO[engine, kind])
+    get = [(repo, gb) for repo, gb in get if not cached(repo)]
+    if get:
+        need = sum(gb or 0 for _, gb in get) + ENVS_GB.get(engine, 0)
+        lines.append("first start downloads: " + ", ".join(f"{r} ({gb} GB)" if gb else f"{r} (size not known here)" for r, gb in get)
+                     + f", plus about {ENVS_GB.get(engine, 0)} GB of Python packages: about {need:.0f} GB. Free on disk: {free_gb:.0f} GB.")
+        if need > free_gb:
+            return None, lines, {}, (f"Not enough disk: about {need:.0f} GB to download, {free_gb:.0f} GB free. Free some "
+                                     "space and run ./up.sh again, or download less: " + HOSTED)
+    return weights, lines, exports, None

@@ -1,9 +1,68 @@
 #!/bin/bash
-# One command: the model server (if MODEL_WEIGHTS is set and MODEL_BASE_URL is blank or a local default), the local speech
-# server (if STT_PROVIDER or TTS_PROVIDER is local), the room server (if LIVEKIT_URL is local), the agent and the page. Logs in logs/. Ctrl-C stops everything this script started, and nothing else.
+# One command, from a fresh clone: ./up.sh. It makes .env from .env.example, shows the licence notice once, installs uv and
+# livekit-server if missing (NO_INSTALL=1: print the command and stop instead), picks the model build for this computer
+# when MODEL_WEIGHTS is blank, checks disk before any download, then starts the model server (if MODEL_BASE_URL is blank or a
+# local default), the local speech server (if STT_PROVIDER or TTS_PROVIDER is local), the room server (if LIVEKIT_URL is
+# local), the agent and the page. Running it again skips what is done. Logs in logs/. Ctrl-C stops everything this script
+# started, and nothing else. For scripts and AI agents: ACCEPT_LICENCES=1 ./up.sh, only after the user has read the notice.
 set -eu
 cd "$(dirname "$0")"
-[ -f .env ] || { echo "No .env: cp .env.example .env and fill it in."; exit 1; }
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*)
+  echo "On Windows, run this in WSL2 (https://learn.microsoft.com/windows/wsl/install): in an Ubuntu terminal, clone the"
+  echo "repo there and run ./up.sh. With an NVIDIA card and its Windows driver, the GPU works inside WSL2."; exit 1 ;;
+esac
+[ -f .env ] || { cp .env.example .env; echo "made .env from .env.example"; }
+setenv() {  # setenv KEY VALUE: set one line in .env (replace it, or add it)
+  awk -v k="$1" -v v="$2" 'BEGIN {done = 0} $0 ~ "^" k "=" {print k "=" v; done = 1; next} {print} END {if (!done) print k "=" v}' \
+    .env > .env.tmp && mv .env.tmp .env
+}
+need() {  # need NAME "COMMAND": install NAME with its maker's installer, or with NO_INSTALL=1 print the command and stop
+  echo "$1 not found. Installing it with: $2"
+  [ -z "${NO_INSTALL:-}" ] || { echo "NO_INSTALL is set: run that command yourself, then ./up.sh again."; exit 1; }
+  bash -c "$2"
+}
+
+# licence notice, once, before anything downloads
+if ! grep -q '^ACCEPT_LICENCES=1' .env; then
+  cat <<'NOTICE'
+
+Licences. This repo's code is Apache-2.0. It downloads and runs parts that have their own licences (all of them in
+THIRD-PARTY.md). You accept a part's terms when you use that part:
+
+- The default voice: Breeze TTS 2 weights and the Mika clip made with them (serve/voices/mika.wav). BreezeBlue Research
+  and Non-Commercial License 1.1: research and non-commercial use only, the audio it makes included; commercial use
+  needs a separate written licence from BreezeBlue (https://breezeblue.ai). Its notice: "Breeze TTS 2 is licensed under
+  the BreezeBlue Research and Non-Commercial License Agreement. Copyright (c) 2026 RESONIA, INC. All Rights Reserved."
+- The turn detector (LiveKit Model License): "you may use these LiveKit models freely but can only use them together
+  with the LiveKit Agents framework. You cannot use the LiveKit models on a standalone basis or with any other
+  frameworks." Nor may its outputs be used to improve other models.
+- Speech to text, NVIDIA Parakeet TDT 0.6B v3: CC-BY-4.0. Give credit to NVIDIA when you share it.
+- The call model (a Gemma 4 31B fine-tune), LiveKit, MLX or vLLM and the rest: Apache-2.0, MIT or BSD.
+- A hosted service you turn on in .env: that provider's terms.
+
+  y  I accept these terms; go on
+  a  use the local voice aiden instead of Breeze TTS 2 (Qwen3-TTS, Apache-2.0); go on
+  q  quit
+NOTICE
+  if [ "${ACCEPT_LICENCES:-}" = 1 ]; then answer=y
+  elif [ -t 0 ]; then printf "> "; read -r answer
+  else
+    echo
+    echo "No terminal to answer in. Once you have read these terms and accept them: ACCEPT_LICENCES=1 ./up.sh"
+    echo "(with the voice aiden instead: TTS_VOICE=aiden ACCEPT_LICENCES=1 ./up.sh). An AI agent asks its user first."
+    exit 2
+  fi
+  case "$answer" in
+    y | Y | yes) ;;
+    a | A) setenv TTS_VOICE aiden; echo "TTS_VOICE=aiden set in .env" ;;
+    *) echo "Stopped. Nothing was downloaded."; exit 1 ;;
+  esac
+  setenv ACCEPT_LICENCES 1; echo "answer kept in .env (ACCEPT_LICENCES=1): not asked again"
+fi
+
+command -v uv >/dev/null || { need uv "curl -LsSf https://astral.sh/uv/install.sh | sh"
+  export PATH="${UV_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}:$PATH"; }
+
 mkdir -p logs
 pids=""
 stop() { trap - EXIT INT TERM; for p in $pids; do kill -TERM -- "-$p" 2>/dev/null || true; done; wait 2>/dev/null; }
@@ -15,16 +74,48 @@ start() {
   set -m; "$@" </dev/null >"logs/$name.log" 2>&1 & pids="$pids $!"; set +m
 }
 
-# settings and keys first: fail now, not after a long model download. .env is read by python-dotenv, as the agent reads it
-# (the shell environment wins over .env); the values this script needs come back shell-quoted.
-eval "$(uv run python -c 'import os, platform, shlex, shutil; from dotenv import load_dotenv; load_dotenv()
-from kit.helpers import config, platform as pick
-cfg = config(os.environ)
-for k in ("MODEL_WEIGHTS", "MODEL_BASE_URL", "LIVEKIT_URL", "WEB_PORT"): print(k.lower() + "=" + shlex.quote(os.environ.get(k, "").strip()))
+# what runs here (kit/helpers.py, plan): settings, keys, the build for this machine, the disk for the downloads. Fail now,
+# not after a long download. .env is read by python-dotenv, as the agent reads it (the shell environment wins over .env).
+system=$(uname -s) machine=$(uname -m)
+mem=$(sysctl -n hw.memsize 2>/dev/null || awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo)
+gpu=0; command -v nvidia-smi >/dev/null && gpu=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc 0-9)
+[ -n "$gpu" ] || gpu=0
+plan=$(MEM="$mem" GPU="$gpu" SYSTEM="$system" MACHINE="$machine" uv run python -c 'import os, shlex, shutil, sys
+from pathlib import Path
+from dotenv import load_dotenv; load_dotenv()
+from kit.helpers import config, plan, platform
+e = os.environ
+engine = platform(e["SYSTEM"], e["MACHINE"], e["GPU"] != "0") or ""
+hub = Path(e.get("HF_HUB_CACHE") or Path(e.get("HF_HOME") or Path.home() / ".cache" / "huggingface") / "hub")
+cached = lambda repo: any((hub / ("models--" + repo.replace("/", "--")) / "snapshots").glob("*/*"))
+disk = next(p for p in (hub, *hub.parents) if p.exists())
+try:
+    weights, lines, exports, stop = plan(e, engine, int(e["MEM"]) / 2**30, int(e["GPU"]) / 1024, shutil.disk_usage(disk).free / 1e9, cached)
+except ValueError as err:
+    weights, lines, exports, stop = None, [], {}, str(err) + " (in .env)"
+for line in lines: print("echo " + shlex.quote(line))
+if stop: print("echo; echo " + shlex.quote(stop) + "; exit 1"); sys.exit()
+cfg = config(e)
+print("model_weights=" + shlex.quote(weights or "") + " engine=" + engine)
+for k in ("MODEL_BASE_URL", "LIVEKIT_URL", "WEB_PORT"): print(k.lower() + "=" + shlex.quote(e.get(k, "").strip()))
 for k in ("STT_PROVIDER", "TTS_PROVIDER", "TTS_MODEL", "TTS_VOICE"): print(k.lower() + "=" + shlex.quote(cfg[k]))
+for k, v in exports.items(): print("echo " + shlex.quote(f"{k}={v}") + "; export " + k + "=" + shlex.quote(v))
 for k in ("TP", "GPU_MEM", "MAX_LEN", "ADAPTER", "HOST"):  # serve/vllm.sh reads these from the environment
-    if os.environ.get(k): print("export " + k + "=" + shlex.quote(os.environ[k]))
-print("engine=" + (pick(platform.system(), platform.machine(), bool(shutil.which("nvidia-smi"))) or ""))')"
+    if e.get(k): print("export " + k + "=" + shlex.quote(e[k]))')
+eval "$plan"
+
+case "$livekit_url" in "" | ws://127.0.0.1* | ws://localhost*)  # before any model download: never fail an hour in
+  if ! command -v livekit-server >/dev/null; then
+    if [ "$system" = Darwin ]; then
+      command -v brew >/dev/null || { echo "livekit-server not found. Install Homebrew (https://brew.sh), then ./up.sh again."; exit 1; }
+      need livekit-server "brew install livekit"
+    else
+      mkdir -p "$HOME/.local/bin"
+      need livekit-server "curl -sSL https://get.livekit.io | INSTALL_PATH=\"\$HOME/.local/bin\" bash"
+      export PATH="$HOME/.local/bin:$PATH"
+    fi
+  fi ;;
+esac
 
 weights=$model_weights
 case "$model_base_url" in "" | http://127.0.0.1:8000/v1 | http://127.0.0.1:8201/v1) local_model=1 ;; *) local_model= ;; esac
@@ -34,9 +125,6 @@ if [ -n "$weights" ] && [ -n "$local_model" ]; then
       export MODEL_BASE_URL=http://127.0.0.1:8201/v1 MODEL_NAME=default_model ;;
     cuda) start model sh serve/vllm.sh "$weights" 8000
       export MODEL_BASE_URL=http://127.0.0.1:8000/v1 MODEL_NAME=call ;;
-    *) echo "MODEL_WEIGHTS is set, but this is neither an Apple Silicon Mac nor a machine with nvidia-smi."
-      echo "Serve the model elsewhere and set MODEL_BASE_URL in .env."
-      exit 1 ;;
   esac
   # ready = it answers a 1-token chat (mlx_lm.server lists /v1/models before the weights are loaded)
   echo "waiting for the model: the first start downloads and loads the weights, which takes minutes"
@@ -55,8 +143,6 @@ set --
 [ "$stt_provider" = local ] && set -- --stt
 [ "$tts_provider" = local ] && set -- "$@" --tts "$tts_model" --voice "$tts_voice"
 if [ $# -gt 0 ]; then
-  [ -n "$engine" ] || { echo "STT_PROVIDER or TTS_PROVIDER is local, but this is neither an Apple Silicon Mac nor a machine"
-    echo "with nvidia-smi. Pick hosted providers in .env (see README, Choosing providers)."; exit 1; }
   start speech sh serve/speech.sh "$engine" "$@"
   echo "waiting for local speech: the first start downloads about 4 GB"
   t0=$SECONDS
@@ -70,8 +156,6 @@ fi
 
 case "$livekit_url" in
   "" | ws://127.0.0.1* | ws://localhost*)
-    command -v livekit-server >/dev/null || { echo "livekit-server not found. Mac: brew install livekit."
-      echo "Linux: curl -sSL https://get.livekit.io | bash"; exit 1; }
     start livekit livekit-server --dev ;;
 esac
 start agent uv run agent.py dev
