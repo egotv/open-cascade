@@ -1,7 +1,7 @@
 import logging
 import re
 import pytest
-from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, HELLO, LOCAL_URL, NEUTRAL_PROMPT, NEXT_WORD, SPOKEN, config,
+from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, HELLO, LOCAL_URL, DEFAULT_PROMPT, NEXT_WORD, SPOKEN, config,
                          nudge, platform, size_note, system_prompt, turn_note)
 
 KEYS = {"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia", "DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
@@ -33,7 +33,7 @@ def test_prompt_order(tmp_path):
     with_file = {**CFG, "PROMPT_FILE": str(f)}
     assert system_prompt("You are a chef.", with_file) == "You are a chef.\n\n" + SPOKEN  # the caller's prompt first
     assert system_prompt("  ", with_file) == "You are a tour guide.\n\n" + SPOKEN  # else PROMPT_FILE
-    assert system_prompt("", CFG) == NEUTRAL_PROMPT + "\n\n" + SPOKEN  # else one neutral line
+    assert system_prompt("", CFG) == DEFAULT_PROMPT + "\n\n" + SPOKEN  # else the default persona
 
 
 def test_speech_section_switch():
@@ -156,5 +156,5 @@ def test_env_example_lists_every_setting():
 
 
 def test_default_notes_carry_no_persona():
-    for text in (*BANDS.values(), HELLO, GOODBYE, SPOKEN, NEXT_WORD, CHECK_IN, GIVE_UP, NEUTRAL_PROMPT):
+    for text in (*BANDS.values(), HELLO, GOODBYE, SPOKEN, NEXT_WORD, CHECK_IN, GIVE_UP):
         assert not re.search(r"\bfriend|your own (?:take|reaction)", text), text

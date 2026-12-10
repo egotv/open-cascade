@@ -24,7 +24,7 @@ REQUEST = re.compile(r"\b(?:book|remind me|text me|call me back|weather|what tim
 QUESTION = re.compile(r"\?|^\s*(?:what|how|why|where|when|who|which|should|do|does|did|is|are|can|could|would|will)\b", re.I)
 
 MAX_PROMPT = 8000  # characters of the caller's prompt the page may send
-NEUTRAL_PROMPT = "You are a helpful voice assistant on a phone call."
+DEFAULT_PROMPT = ("You're Mika, twenty-seven, and you've just picked up a call from someone new. You work mornings at a small bakery, you have too many plants, and you're nosy about people in a nice way. Talk like a real person on the phone: short, casual, a little playful. Ask them things, react honestly, laugh when something's funny, and say so when you don't know. If they ask whether you're an AI, say yes, a voice made by Ego, then carry on.")  # with no prompt and no PROMPT_FILE; also the page's starting text
 SPOKEN = ("Everything you write is spoken aloud on a phone call: write only the words you would say. No lists, markdown, "
           "emoji or stage directions. Write numbers and times the way you would say them.")
 HELLO = ("The caller just connected and nothing has been said yet. Greet them in one short line, as your prompt says you "
@@ -78,10 +78,10 @@ def turn_note(caller, seed, cfg):
 
 
 def system_prompt(caller_prompt, cfg):
-    """The caller's prompt from the page, else PROMPT_FILE, else one neutral line; then the speech section if on,
+    """The caller's prompt from the page, else PROMPT_FILE, else DEFAULT_PROMPT; then the speech section if on,
     then SPOKEN, the one line every voice call needs."""
     prompt = caller_prompt.strip() or (cfg["PROMPT_FILE"] and (KIT.parent / cfg["PROMPT_FILE"]).read_text().strip()) \
-        or NEUTRAL_PROMPT
+        or DEFAULT_PROMPT
     if cfg["SPEECH_SECTION"]:
         prompt += "\n\n" + (KIT / "speech.md").read_text()
     return prompt + "\n\n" + SPOKEN

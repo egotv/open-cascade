@@ -37,7 +37,7 @@ def test_prompt_rides_in_the_token(post):
 def test_too_long_or_bad_body(post):
     assert post(json.dumps({"prompt": "x" * (MAX_PROMPT + 1)}).encode())[0] == 413
     assert post(b"not json")[0] == 400
-    assert post(b"")[0] == 200  # no prompt: the agent falls back to PROMPT_FILE or the neutral line
+    assert post(b"")[0] == 200  # no prompt: the agent falls back to PROMPT_FILE or DEFAULT_PROMPT
 
 
 def call(port, method, path, body=None):
