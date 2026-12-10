@@ -114,7 +114,7 @@ gpu=0; command -v nvidia-smi >/dev/null && gpu=$(nvidia-smi --query-gpu=memory.t
 [ -n "$gpu" ] || gpu=0
 plan=$(MEM="$mem" GPU="$gpu" SYSTEM="$system" MACHINE="$machine" uv run python -c 'import os, shlex, shutil, sys
 from pathlib import Path
-from dotenv import load_dotenv; load_dotenv()
+from dotenv import load_dotenv; load_dotenv(".env")  # this folder's .env only, never a parent's
 from kit.helpers import config, plan, platform
 e = os.environ
 engine = platform(e["SYSTEM"], e["MACHINE"], e["GPU"] != "0") or ""

@@ -22,7 +22,7 @@ from livekit import api
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from kit.helpers import LOCAL_URL, MAX_PROMPT
 
-load_dotenv()
+load_dotenv(Path(__file__).parent.parent / ".env")  # this repo's .env only: never one in a folder above it
 # The browser's address for the room server; inside docker LIVEKIT_URL names the container instead.
 PUBLIC_URL = os.environ.get("LIVEKIT_PUBLIC_URL") or os.environ.get("LIVEKIT_URL", "ws://127.0.0.1:7880")
 VOICES = Path(__file__).parent.parent / "serve" / "voices"

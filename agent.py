@@ -3,6 +3,7 @@ Run: `uv run agent.py dev` (or `start` in production). Every setting is in .env 
 import asyncio
 import logging
 import os
+from pathlib import Path
 
 import aiohttp
 from dotenv import load_dotenv
@@ -12,7 +13,7 @@ from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
 
 from kit.helpers import HELLO, MAX_PROMPT, config, nudge, system_prompt, turn_note
 
-load_dotenv()
+load_dotenv(Path(__file__).parent / ".env")  # this repo's .env only: never one in a folder above it
 CFG = config(os.environ)
 log = logging.getLogger("open-cascade")
 SENTENCE_TIMEOUT_S = 30  # your own TTS server: one sentence's audio within this, or the sentence fails

@@ -134,3 +134,19 @@ def test_upload_size_cap_and_no_maker_without_breeze(site, monkeypatch, tmp_path
     assert call(port, "POST", "/voices", {"name": "a", "consent": True, "description": "x"})[0] == 400
     monkeypatch.setenv("TTS_PROVIDER", "cartesia")  # hosted: the voice is set in .env
     assert json.loads(call(port, "GET", "/voices")[1])["voices"] == []
+
+
+@pytest.mark.parametrize("module", ["server", "agent"])
+def test_only_the_repos_own_env_is_read_never_a_parent_folders(tmp_path, module):
+    """a .env in a folder above the repo (say, another project's keys) must never reach the page or the agent"""
+    import shutil, subprocess
+    repo = Path(__file__).parent.parent
+    (tmp_path / ".env").write_text("LIVEKIT_URL=wss://parent-folder.example\n")
+    copy = tmp_path / "open-cascade"
+    shutil.copytree(repo / "web", copy / "web"), shutil.copytree(repo / "kit", copy / "kit"), shutil.copy(repo / "agent.py", copy)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("LIVEKIT")}
+    code = "import os, sys; sys.path.insert(0, 'web'); import %s; print(os.environ.get('LIVEKIT_URL'))" % module
+    run = lambda: subprocess.run([sys.executable, "-c", code], cwd=copy, env=env, capture_output=True, text=True).stdout.split()[-1]
+    assert run() == "None"  # the parent's .env is ignored
+    (copy / ".env").write_text("LIVEKIT_URL=ws://127.0.0.1:7999\n")
+    assert run() == "ws://127.0.0.1:7999"  # the repo's own .env is read
