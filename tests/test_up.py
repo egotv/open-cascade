@@ -121,3 +121,11 @@ def test_up_answers_in_a_terminal(tmp_path, answer, voice):
                                                          "y": "breeze,model,parakeet,turn-detector"}[answer]
     assert ("\nTTS_VOICE=aiden\n" in env) == (voice == "aiden")
     assert ("Nothing was downloaded" in r.stdout) == (answer == "q")
+
+
+def test_the_plan_step_is_valid_python_and_reads_only_this_folders_env():
+    """up.sh's `uv run python -c '...'` block: a stray ' in it ends the shell quote early (10 Dec: a comment broke it)"""
+    import re
+    code = re.search(r"plan=\$\(.*?python -c '(.*?)'\)\n", (REPO / "up.sh").read_text(), re.S)[1]
+    compile(code, "up.sh plan", "exec")
+    assert 'load_dotenv(".env")' in code
