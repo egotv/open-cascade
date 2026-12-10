@@ -128,4 +128,4 @@ def test_the_plan_step_is_valid_python_and_reads_only_this_folders_env():
     import re
     code = re.search(r"plan=\$\(.*?python -c '(.*?)'\)\n", (REPO / "up.sh").read_text(), re.S)[1]
     compile(code, "up.sh plan", "exec")
-    assert 'load_dotenv(".env")' in code
+    assert 'load_dotenv(".env")' in code and 'print("export " + k' in code  # the quote reaches the block's last line
