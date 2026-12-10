@@ -127,5 +127,6 @@ def test_the_plan_step_is_valid_python_and_reads_only_this_folders_env():
     """up.sh's `uv run python -c '...'` block: a stray ' in it ends the shell quote early (10 Dec: a comment broke it)"""
     import re
     code = re.search(r"plan=\$\(.*?python -c '(.*?)'\)\n", (REPO / "up.sh").read_text(), re.S)[1]
+    assert "'" not in code  # inside a single-quoted shell string a ' ends it: the rest would run as shell
     compile(code, "up.sh plan", "exec")
-    assert 'load_dotenv(".env")' in code and 'print("export " + k' in code  # the quote reaches the block's last line
+    assert 'load_dotenv(".env")' in code
