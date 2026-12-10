@@ -34,13 +34,13 @@ git clone {{GITHUB_URL}} && cd open-cascade && ./up.sh
 
 Then open http://127.0.0.1:8080, paste a prompt and press Call. Headphones help. An AI coding agent setting this up for you: point it at [AGENTS.md](AGENTS.md).
 
-On first run `./up.sh` makes `.env` from `.env.example`, shows the licence notice once (accept; use the Apache-2.0 voice `aiden` instead of Breeze TTS 2; or quit; kept in `.env` as `ACCEPT_LICENCES=1`), installs `uv` and `livekit-server` with their makers' installers if they are missing (`NO_INSTALL=1` prints the command and stops instead), picks the model build for this computer when `MODEL_WEIGHTS` is blank and says why, and checks memory and disk before any download. Then it starts and waits for each part:
+On first run `./up.sh` makes `.env` from `.env.example`, shows the licence notice for the parts this setup downloads or runs, once each (accept; use the Apache-2.0 voice `aiden` instead of Breeze TTS 2; or quit; the accepted parts are kept in `.env` as `ACCEPT_LICENCES`; a part you add later, such as the Breeze voice again, is asked for on its own), installs `uv` and `livekit-server` with their makers' installers if they are missing (`NO_INSTALL=1` prints the command and stops instead), picks the model build for this computer when `MODEL_WEIGHTS` is blank and says why, and checks memory and disk before any download. Then it starts and waits for each part:
 
 1. the model server (Mac: `serve/mlx/start.sh`; NVIDIA: `serve/vllm.sh`). The first start downloads the weights and takes minutes; it prints progress every 10 s.
 2. the local speech server (`serve/speech.sh`, port 8301): speech to text and the voice. The first start downloads about 4 GB (about 8.4 GB on NVIDIA).
 3. `livekit-server --dev`, the agent and the page.
 
-Running it again skips what is done and does not ask again. In a script: `ACCEPT_LICENCES=1 ./up.sh`, once you have read the notice.
+Running it again skips what is done and asks nothing it asked before. In a script: `ACCEPT_LICENCES=1 ./up.sh`, once you have read the notice.
 
 | this computer | what `./up.sh` does |
 |---|---|
@@ -216,4 +216,4 @@ The size and goodbye notes go in as a system message right after the caller's li
 
 ## Licences
 
-This repo is Apache-2.0 (`LICENSE`). The parts it installs or calls have their own licences, listed in `THIRD-PARTY.md`. `./up.sh` shows the parts with terms you must respect once, before anything downloads, and asks you to accept them, switch to the Apache-2.0 voice `aiden`, or quit. Note that LiveKit's turn-detector model may only be used with LiveKit Agents, and the speech-to-text model is CC-BY-4.0 (credit NVIDIA when you ship it). The default voice, Breeze TTS 2 (and `serve/voices/mika.wav`, made with it), is under the BreezeBlue Research and Non-Commercial License 1.1: research and non-commercial use only. That makes the default setup research and non-commercial; switch `TTS_PROVIDER` (or `TTS_VOICE` to a Qwen3-TTS preset) for anything else.
+This repo is Apache-2.0 (`LICENSE`). The parts it installs or calls have their own licences, listed in `THIRD-PARTY.md`. `./up.sh` shows the parts with terms you must respect that your setup uses, once each, before anything downloads, and asks you to accept them, switch to the Apache-2.0 voice `aiden`, or quit. Note that LiveKit's turn-detector model may only be used with LiveKit Agents, and the speech-to-text model is CC-BY-4.0 (credit NVIDIA when you ship it). The default voice, Breeze TTS 2 (and `serve/voices/mika.wav`, made with it), is under the BreezeBlue Research and Non-Commercial License 1.1: research and non-commercial use only. That makes the default setup research and non-commercial; switch `TTS_PROVIDER` (or `TTS_VOICE` to a Qwen3-TTS preset) for anything else.

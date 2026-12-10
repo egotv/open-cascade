@@ -62,30 +62,62 @@ def up(tmp_path, env, stdin=subprocess.DEVNULL):
     """./up.sh in a copy of the repo, with a PATH that has no uv"""
     for f in ("up.sh", ".env.example"):
         shutil.copy(REPO / f, tmp_path)
+    shutil.copytree(REPO / "serve" / "voices", tmp_path / "serve" / "voices", dirs_exist_ok=True)
     return subprocess.run(["bash", "up.sh"], cwd=tmp_path, stdin=stdin, capture_output=True, text=True, timeout=30,
                           env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), **env})
 
 
-@pytest.mark.skipif(bool(shutil.which("uv", path="/usr/bin:/bin")), reason="uv in /usr/bin")
+def accepted(tmp_path):
+    return [l for l in (tmp_path / ".env").read_text().splitlines() if l.startswith("ACCEPT_LICENCES=")][-1].split("=")[1]
+
+
+NO_UV = pytest.mark.skipif(bool(shutil.which("uv", path="/usr/bin:/bin")), reason="uv in /usr/bin")
+BREEZE, TURN, PARAKEET, MODEL, HOSTED_LINE = ("Breeze TTS 2 weights", "The turn detector", "NVIDIA Parakeet", "The call model",
+                                              "A hosted service")
+
+
+@NO_UV
 def test_up_asks_once_and_installs_nothing_unasked(tmp_path):
     r = up(tmp_path, {})
-    assert r.returncode == 2 and "ACCEPT_LICENCES=1 ./up.sh" in r.stdout and "Breeze TTS 2" in r.stdout
-    assert "ACCEPT_LICENCES" not in (tmp_path / ".env").read_text().split("# ---")[-1]  # nothing accepted for them
+    assert r.returncode == 2 and "ACCEPT_LICENCES=1 ./up.sh" in r.stdout and BREEZE in r.stdout
+    assert accepted(tmp_path) == ""  # nothing accepted for them
     r = up(tmp_path, {"ACCEPT_LICENCES": "1", "NO_INSTALL": "1"})
     assert r.returncode == 1 and "curl -LsSf https://astral.sh/uv/install.sh | sh" in r.stdout
-    assert "\nACCEPT_LICENCES=1\n" in (tmp_path / ".env").read_text()
+    assert accepted(tmp_path) == "breeze,model,parakeet,turn-detector"
     r = up(tmp_path, {"NO_INSTALL": "1"})
     assert "Licences." not in r.stdout and "uv not found" in r.stdout  # asked once
 
 
-@pytest.mark.skipif(bool(shutil.which("uv", path="/usr/bin:/bin")), reason="uv in /usr/bin")
-@pytest.mark.parametrize("answer, code, voice", [("q", 1, None), ("a", 1, "aiden"), ("y", 1, None)])
-def test_up_answers_in_a_terminal(tmp_path, answer, code, voice):
+@NO_UV
+@pytest.mark.parametrize("env, shown, hidden", [
+    ({}, (BREEZE, TURN, PARAKEET, MODEL), (HOSTED_LINE,)),
+    ({"TTS_VOICE": "aiden"}, (TURN, PARAKEET, MODEL), (BREEZE, HOSTED_LINE)),
+    ({"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia"}, (TURN, MODEL, HOSTED_LINE), (BREEZE, PARAKEET)),
+    ({"MODEL_BASE_URL": "https://api.example.com/v1"}, (BREEZE, TURN, PARAKEET, HOSTED_LINE), (MODEL,)),
+])
+def test_notice_lists_only_what_this_setup_uses(tmp_path, env, shown, hidden):
+    out = up(tmp_path, env).stdout
+    assert all(t in out for t in shown) and not any(t in out for t in hidden), out
+    assert ("use the local voice aiden" in out) == (BREEZE in out)  # the aiden choice only when Breeze is asked about
+
+
+@NO_UV
+def test_a_part_added_later_is_asked_for_alone(tmp_path):
+    up(tmp_path, {"TTS_VOICE": "aiden", "ACCEPT_LICENCES": "1", "NO_INSTALL": "1"})
+    assert accepted(tmp_path) == "model,parakeet,turn-detector"
+    r = up(tmp_path, {"NO_INSTALL": "1"})  # back to the default voice, Breeze TTS 2
+    assert r.returncode == 2 and BREEZE in r.stdout and not any(t in r.stdout for t in (TURN, PARAKEET, MODEL))
+
+
+@NO_UV
+@pytest.mark.parametrize("answer, voice", [("q", None), ("a", "aiden"), ("y", None)])
+def test_up_answers_in_a_terminal(tmp_path, answer, voice):
     master, slave = os.openpty()  # the notice is asked only in a terminal
     os.write(master, (answer + "\n").encode())
     r = up(tmp_path, {"NO_INSTALL": "1"}, stdin=slave)
     os.close(master), os.close(slave)
     env = (tmp_path / ".env").read_text()
-    assert r.returncode == code and ("\nACCEPT_LICENCES=1\n" in env) == (answer != "q")
+    assert r.returncode == 1 and accepted(tmp_path) == {"q": "", "a": "model,parakeet,turn-detector",
+                                                         "y": "breeze,model,parakeet,turn-detector"}[answer]
     assert ("\nTTS_VOICE=aiden\n" in env) == (voice == "aiden")
     assert ("Nothing was downloaded" in r.stdout) == (answer == "q")

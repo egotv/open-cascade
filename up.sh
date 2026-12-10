@@ -24,42 +24,73 @@ need() {  # need NAME "COMMAND": install NAME with its maker's installer, or wit
   bash -c "$2"
 }
 
-# licence notice, once, before anything downloads
-if ! grep -q '^ACCEPT_LICENCES=1' .env; then
-  cat <<'NOTICE'
-
-Licences. This repo's code is Apache-2.0. It downloads and runs parts that have their own licences (all of them in
-THIRD-PARTY.md). You accept a part's terms when you use that part:
-
+# licence notice, before anything downloads (the .venv brings the turn detector): only the parts this setup downloads or
+# runs, and only those not accepted before. Accepted parts are kept in .env (ACCEPT_LICENCES=breeze,model,...; 1 there =
+# every part). ACCEPT_LICENCES=1 ./up.sh answers yes for scripts. Settings: the shell environment wins over .env, as for the agent.
+get() {  # get KEY: its value from the environment, else from .env (python-dotenv reads it the same way for plain values)
+  eval "v=\${$1:-}"
+  [ -n "$v" ] || v=$(sed -n "s/^\(export \)\{0,1\}$1=//p" .env | tail -1 | tr -d '\r' | sed "s/ #.*//; s/^[\"']//; s/[\"']\$//")
+  echo "$v"
+}
+parts() {  # the parts with terms this setup uses
+  echo turn-detector
+  case "$(get STT_PROVIDER)" in "" | local) echo parakeet ;; *) echo hosted ;; esac
+  case "$(get TTS_PROVIDER)" in
+    "" | local) voice=$(get TTS_VOICE | tr A-Z a-z); [ -f "serve/voices/${voice:-mika}.wav" ] && echo breeze ;;
+    *) echo hosted ;;
+  esac
+  case "$(get MODEL_BASE_URL)" in "" | http://127.0.0.1:8000/v1 | http://127.0.0.1:8201/v1) echo model ;; *) echo hosted ;; esac
+  case "$(get LIVEKIT_URL)" in "" | ws://127.0.0.1* | ws://localhost*) ;; *) echo hosted ;; esac
+}
+line() {  # the notice line of one part, word for word as approved
+  case $1 in
+    breeze) cat <<'L' ;;
 - The default voice: Breeze TTS 2 weights and the Mika clip made with them (serve/voices/mika.wav). BreezeBlue Research
   and Non-Commercial License 1.1: research and non-commercial use only, the audio it makes included; commercial use
   needs a separate written licence from BreezeBlue (https://breezeblue.ai). Its notice: "Breeze TTS 2 is licensed under
   the BreezeBlue Research and Non-Commercial License Agreement. Copyright (c) 2026 RESONIA, INC. All Rights Reserved."
+L
+    turn-detector) cat <<'L' ;;
 - The turn detector (LiveKit Model License): "you may use these LiveKit models freely but can only use them together
   with the LiveKit Agents framework. You cannot use the LiveKit models on a standalone basis or with any other
   frameworks." Nor may its outputs be used to improve other models.
-- Speech to text, NVIDIA Parakeet TDT 0.6B v3: CC-BY-4.0. Give credit to NVIDIA when you share it.
-- The call model (a Gemma 4 31B fine-tune), LiveKit, MLX or vLLM and the rest: Apache-2.0, MIT or BSD.
-- A hosted service you turn on in .env: that provider's terms.
-
-  y  I accept these terms; go on
-  a  use the local voice aiden instead of Breeze TTS 2 (Qwen3-TTS, Apache-2.0); go on
-  q  quit
-NOTICE
+L
+    parakeet) echo "- Speech to text, NVIDIA Parakeet TDT 0.6B v3: CC-BY-4.0. Give credit to NVIDIA when you share it." ;;
+    model) echo "- The call model (a Gemma 4 31B fine-tune), LiveKit, MLX or vLLM and the rest: Apache-2.0, MIT or BSD." ;;
+    hosted) echo "- A hosted service you turn on in .env: that provider's terms." ;;
+  esac
+}
+accepted=$(sed -n 's/^ACCEPT_LICENCES=//p' .env | tail -1 | tr -d '\r')  # from .env; 1 = every part
+new=$(parts | sort -u | while read -r p; do case ",$accepted," in (*,1,* | *,"$p",*) ;; (*) echo "$p" ;; esac; done)
+if [ -n "$new" ]; then
+  echo
+  echo "Licences. This repo's code is Apache-2.0. It downloads and runs parts that have their own licences (all of them in"
+  echo "THIRD-PARTY.md). You accept a part's terms when you use that part:"
+  echo
+  for p in breeze turn-detector parakeet model hosted; do echo "$new" | grep -qx "$p" && line "$p"; done
+  breeze=$(echo "$new" | grep -x breeze || true)
+  echo
+  echo "  y  I accept these terms; go on"
+  [ -n "$breeze" ] && echo "  a  use the local voice aiden instead of Breeze TTS 2 (Qwen3-TTS, Apache-2.0); go on"
+  echo "  q  quit"
   if [ "${ACCEPT_LICENCES:-}" = 1 ]; then answer=y
   elif [ -t 0 ]; then printf "> "; read -r answer
   else
     echo
     echo "No terminal to answer in. Once you have read these terms and accept them: ACCEPT_LICENCES=1 ./up.sh"
-    echo "(with the voice aiden instead: TTS_VOICE=aiden ACCEPT_LICENCES=1 ./up.sh). An AI agent asks its user first."
+    [ -n "$breeze" ] && echo "(with the voice aiden instead: TTS_VOICE=aiden ACCEPT_LICENCES=1 ./up.sh). An AI agent asks its user first."
+    [ -n "$breeze" ] || echo "An AI agent asks its user first."
     exit 2
   fi
   case "$answer" in
     y | Y | yes) ;;
-    a | A) setenv TTS_VOICE aiden; echo "TTS_VOICE=aiden set in .env" ;;
+    a | A) [ -n "$breeze" ] || { echo "Stopped. Nothing was downloaded."; exit 1; }
+      setenv TTS_VOICE aiden; echo "TTS_VOICE=aiden set in .env"; export TTS_VOICE=aiden ;;
     *) echo "Stopped. Nothing was downloaded."; exit 1 ;;
   esac
-  setenv ACCEPT_LICENCES 1; echo "answer kept in .env (ACCEPT_LICENCES=1): not asked again"
+  # keep every part accepted so far; a part added later (say, back to the Breeze voice) is asked for on its own
+  kept=$( { echo "$accepted" | tr , '\n'; parts; } | grep . | sort -u | paste -sd , -)
+  setenv ACCEPT_LICENCES "$kept"; echo "answer kept in .env (ACCEPT_LICENCES=$kept): asked again only for a part added later"
 fi
 
 command -v uv >/dev/null || need uv "curl -LsSf https://astral.sh/uv/install.sh | sh"

@@ -21,7 +21,7 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 
 | switch | what |
 |---|---|
-| `ACCEPT_LICENCES=1` | the user accepted the notice; kept in `.env`, so asked once |
+| `ACCEPT_LICENCES=1` | the user accepted the notice; the accepted parts are kept in `.env`, so each is asked once |
 | `NO_INSTALL=1` | do not install `uv` or `livekit-server`: print the installer command and stop |
 | `MODEL_WEIGHTS=<HF id or folder>` | the model build; blank = `./up.sh` picks one for this machine and says why |
 | `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` | use a model endpoint you already have; then no model is served here |
@@ -29,8 +29,10 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 
 ## What it does, in order
 
-1. Makes `.env` if missing. Prints the licence notice once: `y` accept, `a` use the voice `aiden`, `q` quit. No terminal
-   and no `ACCEPT_LICENCES=1`: exit code 2, nothing downloaded.
+1. Makes `.env` if missing. Prints the licence notice for the parts this setup downloads or runs (the Breeze voice,
+   Parakeet, the model, the turn detector, a hosted service), only those not accepted before: `y` accept, `a` use the
+   voice `aiden` (when Breeze is listed), `q` quit. A part added later (say, back to the Breeze voice) is asked for on
+   its own. No terminal and no `ACCEPT_LICENCES=1`: exit code 2, nothing downloaded.
 2. Installs `uv` (`curl -LsSf https://astral.sh/uv/install.sh | sh`) if missing, then makes `.venv` (about 0.4 GB).
 3. Picks the model build: Mac 64 GB+ 6-bit MLX (24.9 GB), 48 GB 4-bit MLX (17.3 GB); NVIDIA 70 GB+ merged weights
    (62.5 GB, FP8 at load), 44 GB+ the same with `MAX_LEN=2000`, 22 GB+ W4A16 (19.1 GB, hosted speech only). Smaller,
