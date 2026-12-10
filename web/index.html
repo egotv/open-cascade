@@ -3,57 +3,393 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>open-cascade</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
 <style>
-  body { font: 18px system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #111; color: #eee; }
-  textarea { font: 15px/1.4 system-ui, sans-serif; width: min(36em, 90vw); height: 10em; margin-bottom: 1.5em; padding: .8em;
-             background: #1b1b1b; color: #eee; border: 1px solid #333; border-radius: .5em; box-sizing: border-box; }
-  main { display: flex; flex-direction: column; align-items: center; }
-  button { font: inherit; padding: 1.2em 3em; border-radius: 3em; border: 0; background: #2a7; color: #fff; cursor: pointer; }
-  button.on { background: #c33; }
-  p { text-align: center; color: #aaa; }
+  :root { --black: #050202; --dim: #8a2018; --mid: #d4372a; --hot: #ff3b2e; --pink: #ff5f66; --soft: #c07a70; --hover: .2s ease;
+          --mono: "Space Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+          --grotesk: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif; }
+  * { box-sizing: border-box; margin: 0; }
+  html { background: var(--black); color: #fff; }
+  body { font: 13px/1.6 var(--mono); min-height: 100svh; position: relative; overflow-x: hidden;
+         text-shadow: 0 0 .35em rgba(255, 59, 46, .25); }
+  /* the site's faint 44 px grid, a major line every 8 cells, under a vignette */
+  body::before, body::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1; }
+  body::before { opacity: .22; background:
+    repeating-linear-gradient(to right, var(--dim) 0 1px, transparent 1px 352px),
+    repeating-linear-gradient(to bottom, var(--dim) 0 1px, transparent 1px 352px),
+    repeating-linear-gradient(to right, rgba(138, 32, 24, .45) 0 1px, transparent 1px 44px),
+    repeating-linear-gradient(to bottom, rgba(138, 32, 24, .45) 0 1px, transparent 1px 44px); }
+  body::after { background: radial-gradient(ellipse 120% 100% at 50% 45%, transparent 55%, rgba(0, 0, 0, .55) 100%); }
+
+  header { display: flex; align-items: center; gap: 14px; padding: 26px 48px; }
+  .mark { width: 56px; height: 15px; background: #fff; -webkit-mask: url(ego.svg) left center / contain no-repeat;
+          mask: url(ego.svg) left center / contain no-repeat; filter: drop-shadow(0 0 3px rgba(255, 200, 190, .6)); }
+  header b { font: 700 12px var(--mono); letter-spacing: .18em; color: var(--hot); }
+  header span { margin-left: auto; font-size: 10px; letter-spacing: .2em; color: #7a4038; }
+
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 400px); gap: 48px; padding: 8px 48px 64px;
+         max-width: 1240px; margin: 0 auto; }
+  h1 { font: 700 clamp(34px, 5vw, 60px)/1 var(--grotesk); letter-spacing: -.02em; margin-bottom: 12px; }
+  h1 em { font-style: normal; color: var(--hot); }
+  .lead { color: var(--soft); max-width: 34em; margin-bottom: 28px; }
+  .stage { display: flex; flex-direction: column; align-items: flex-start; }
+  #dots { width: 100%; height: clamp(150px, 24vw, 240px); display: block; margin-bottom: 28px; }
+  .row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+
+  button, .btn { font: 700 12px var(--mono); letter-spacing: .18em; text-transform: uppercase; cursor: pointer;
+                 border: 1px solid var(--dim); background: transparent; color: var(--hot); padding: 13px 22px;
+                 transition: color var(--hover), background-color var(--hover), border-color var(--hover); }
+  button:hover, .btn:hover { border-color: var(--hot); color: #fff; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  button:disabled { opacity: .4; cursor: default; }
+  .go { background: var(--hot); border-color: var(--hot); color: var(--black); text-shadow: none; padding: 17px 44px;
+        filter: drop-shadow(0 0 3px rgba(255, 59, 46, .7)) drop-shadow(0 0 14px rgba(255, 59, 46, .35)); }
+  .go:hover { background: var(--pink); border-color: var(--pink); color: var(--black); }
+  .go.on { background: transparent; color: var(--hot); }
+  #status { color: var(--soft); font-size: 11px; letter-spacing: .08em; }
+
+  #captions { list-style: none; padding: 0; margin-top: 28px; width: 100%; min-height: 6.4em; }
+  #captions li { font: 500 17px/1.45 var(--grotesk); color: #fff; opacity: .95; margin-top: 6px; }
+  #captions li.you { color: var(--soft); }
+  #captions li::before { content: attr(data-who); font: 400 10px var(--mono); letter-spacing: .2em; color: var(--dim);
+                         display: inline-block; width: 3.6em; }
+
+  aside { display: flex; flex-direction: column; gap: 22px; border-left: 1px solid rgba(138, 32, 24, .6); padding-left: 32px; }
+  label, .k { display: block; font-size: 10px; letter-spacing: .2em; text-transform: uppercase; color: var(--soft); margin-bottom: 8px; }
+  textarea, input[type=text], select { width: 100%; font: 13px/1.5 var(--mono); color: #fff; background: rgba(5, 2, 2, .8);
+                                        border: 1px solid var(--dim); border-radius: 0; padding: 10px 12px; }
+  textarea { resize: vertical; }
+  #prompt { height: 9.5em; }
+  select { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--hot) 50%),
+           linear-gradient(135deg, var(--hot) 50%, transparent 50%);
+           background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+  .pick { display: flex; gap: 8px; }
+  .pick select { flex: 1; }
+  .pick button { padding: 10px 14px; }
+  audio { width: 100%; height: 34px; margin-top: 10px; filter: invert(1) hue-rotate(160deg) saturate(.6); }
+
+  details { border-top: 1px solid rgba(138, 32, 24, .6); padding-top: 18px; }
+  summary { cursor: pointer; font: 700 12px var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--hot);
+            list-style: none; }
+  summary::before { content: "+ "; }
+  details[open] summary::before { content: "- "; }
+  .maker { display: flex; flex-direction: column; gap: 16px; margin-top: 18px; }
+  .tabs { display: flex; }
+  .tabs button { flex: 1; padding: 10px 6px; font-size: 11px; }
+  .tabs button + button { border-left: 0; }
+  .tabs button[aria-pressed=true] { background: var(--dim); color: #fff; border-color: var(--dim); }
+  .read { font: 500 16px/1.45 var(--grotesk); color: #fff; border-left: 2px solid var(--hot); padding-left: 12px; }
+  .hint { font-size: 11px; color: #9a5a50; }
+  .consent { display: flex; gap: 10px; align-items: flex-start; font-size: 12px; color: #fff; text-transform: none;
+             letter-spacing: 0; cursor: pointer; }
+  .consent input { accent-color: var(--hot); width: 16px; height: 16px; margin-top: 2px; flex: none; }
+  [hidden] { display: none !important; }
+
+  @media (max-width: 900px) {
+    header { padding: 20px 22px; }
+    main { grid-template-columns: 1fr; gap: 36px; padding: 0 22px 48px; }
+    aside { border-left: 0; padding-left: 0; }
+    .go { width: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
+
+<header>
+  <a class="mark" href="https://www.egoai.com" aria-label="ego"></a>
+  <b>OPEN-CASCADE</b>
+  <span>LOCAL // 127.0.0.1</span>
+</header>
+
 <main>
-  <textarea id="prompt" maxlength="8000" aria-label="System prompt"
-            placeholder="Your prompt, e.g.: You are a calm travel agent who helps people plan weekend trips."></textarea>
-  <button id="call">Call</button>
-  <p id="status">Headphones help: the mic hears the speaker otherwise.</p>
+  <section class="stage">
+    <h1>Talk to <em>your</em> prompt.</h1>
+    <p class="lead">Write who the AI is, pick a voice or make your own, and call. Everything runs on this computer.</p>
+    <canvas id="dots" aria-hidden="true"></canvas>
+    <div class="row">
+      <button id="call" class="go">Call</button>
+      <p id="status" role="status">Headphones help: the mic hears the speaker otherwise.</p>
+    </div>
+    <ul id="captions" aria-live="polite"></ul>
+  </section>
+
+  <aside>
+    <div>
+      <label for="prompt">Prompt</label>
+      <textarea id="prompt" maxlength="8000"
+                placeholder="You are a calm travel agent who helps people plan weekend trips."></textarea>
+    </div>
+    <div>
+      <label for="voice">Voice</label>
+      <div class="pick">
+        <select id="voice"></select>
+        <button id="hear" title="Hear this voice">Hear</button>
+        <button id="del" title="Delete this voice" hidden>Del</button>
+      </div>
+      <audio id="sample" controls hidden></audio>
+    </div>
+
+    <details id="makerbox" hidden>
+      <summary>Make a voice</summary>
+      <div class="maker">
+        <div class="tabs" role="group" aria-label="How">
+          <button data-mode="record" aria-pressed="true">Record</button>
+          <button data-mode="upload" aria-pressed="false">Upload</button>
+          <button data-mode="describe" aria-pressed="false">Describe</button>
+        </div>
+
+        <div data-pane="record">
+          <span class="k">Read this aloud, about 10 seconds</span>
+          <p class="read" id="line">Hey, it's me. I'm just recording a little clip so this call can sound like me. Honestly, it's been a pretty good day, and I'm glad we get to talk.</p>
+          <div class="row" style="margin-top: 14px">
+            <button id="rec">Record</button>
+            <span class="hint" id="recinfo">Quiet room, normal voice.</span>
+          </div>
+        </div>
+        <div data-pane="upload" hidden>
+          <label for="file">A clip of clean speech, 3-30 s</label>
+          <input id="file" type="file" accept="audio/*">
+          <label for="words" style="margin-top: 14px">Its words, exactly as spoken</label>
+          <textarea id="words" rows="3" maxlength="1000"></textarea>
+        </div>
+        <div data-pane="describe" hidden>
+          <label for="desc">Describe the voice</label>
+          <textarea id="desc" rows="3" maxlength="500"
+                    placeholder="A warm, thoughtful young woman with a clear voice and a calm, reflective delivery."></textarea>
+          <p class="hint">Breeze TTS 2 makes a voice from these words; no one's voice is recorded.</p>
+        </div>
+        <audio id="mine" controls hidden></audio>
+
+        <div>
+          <label for="name">Name</label>
+          <input id="name" type="text" maxlength="32" placeholder="my-voice" autocomplete="off">
+        </div>
+        <label class="consent"><input id="consent" type="checkbox">
+          <span>Use only your own voice, or a voice you have the person's permission to use.</span></label>
+        <p class="hint">A voice made here uses Breeze TTS 2: research and non-commercial use only, the audio it makes included.</p>
+        <button id="save" class="go">Save voice</button>
+        <p class="hint" id="makestatus" role="status"></p>
+      </div>
+    </details>
+  </aside>
 </main>
+
 <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.0/dist/livekit-client.umd.min.js"></script>
 <script>
-const button = document.getElementById("call"), status = document.getElementById("status");
-let room = null;
+const $ = (id) => document.getElementById(id);
+const button = $("call"), status = $("status"), voiceSel = $("voice");
+let room = null, audioCtx = null, analyser = null, level = new Uint8Array(64);
+
+// ---- the LED-dot visual: a dot matrix lit by the call's sound (the AI and your mic), idle as a slow wave ----
+const cv = $("dots"), g = cv.getContext("2d");
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+function ears() {  // one analyser that every sound of the call feeds
+  if (!audioCtx) {
+    audioCtx = new AudioContext();
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256; analyser.smoothingTimeConstant = .7;
+    level = new Uint8Array(analyser.frequencyBinCount);
+  }
+  audioCtx.resume();
+  return analyser;
+}
+function listen(mediaStreamTrack) {
+  const src = ears().context.createMediaStreamSource(new MediaStream([mediaStreamTrack]));
+  src.connect(analyser);  // to the analyser only: the <audio> element plays it
+  return src;
+}
+function draw(t) {
+  const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * dpr || cv.height !== h * dpr) { cv.width = w * dpr; cv.height = h * dpr; }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const cell = w < 500 ? 9 : 12, cols = Math.floor(w / cell), rows = Math.floor(h / cell) | 1, mid = (rows - 1) / 2;
+  if (analyser) analyser.getByteFrequencyData(level);
+  for (let c = 0; c < cols; c++) {
+    const k = Math.abs(c - (cols - 1) / 2) / (cols / 2);  // centre = low notes, both sides outward
+    const bin = Math.min(level.length - 1, Math.floor(k * level.length * .7));
+    const live = analyser ? level[bin] / 255 : 0;
+    const idle = still ? .08 : .08 + .06 * Math.sin(t / 900 + c * .35) * Math.sin(t / 1700 - c * .11);
+    const reach = Math.max(idle, live * 1.15) * (mid + .5);
+    for (let r = 0; r < rows; r++) {
+      const on = Math.abs(r - mid) <= reach;
+      g.beginPath();
+      g.arc(c * cell + cell / 2, r * cell + cell / 2, cell * .3, 0, 7);
+      if (on) { g.fillStyle = Math.abs(r - mid) < reach - 1 ? "#ff3b2e" : "#d4372a"; g.shadowColor = "#ff3b2e"; g.shadowBlur = 8; }
+      else { g.fillStyle = "rgba(138, 32, 24, .22)"; g.shadowBlur = 0; }
+      g.fill();
+    }
+  }
+  g.shadowBlur = 0;
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// ---- voices: what the voice server speaks; Breeze can make new ones ----
+async function loadVoices(pick) {
+  const r = await fetch("/voices").then((r) => r.json()).catch(() => ({ voices: [], default: "", maker: false }));
+  voiceSel.innerHTML = "";
+  if (!r.voices.length) voiceSel.add(new Option("set in .env", ""));
+  for (const v of r.voices) voiceSel.add(new Option(v === r.default ? v + "  (default)" : v, v));
+  voiceSel.value = pick || r.default;
+  voiceSel.disabled = !r.voices.length;
+  $("hear").disabled = !r.voices.length;
+  $("makerbox").hidden = !r.maker;
+  voiceSel.dataset.fixed = r.default;
+  voiceSel.onchange();
+}
+voiceSel.onchange = () => {
+  $("sample").hidden = true;
+  $("del").hidden = $("makerbox").hidden || ["mika", voiceSel.dataset.fixed].includes(voiceSel.value);
+};
+$("hear").onclick = async () => {
+  const v = voiceSel.value, el = $("sample");
+  $("hear").disabled = true; status.textContent = "Making a sample of " + v + "...";
+  try {
+    const r = await fetch(`/voices/${encodeURIComponent(v)}/sample`);
+    if (!r.ok) throw new Error(await r.text());
+    el.src = URL.createObjectURL(await r.blob()); el.hidden = false;  // press play: nothing plays by itself
+    status.textContent = "Sample of " + v + " ready: press play.";
+  } catch (e) { status.textContent = "No sample: " + errText(e); }
+  $("hear").disabled = false;
+};
+$("del").onclick = async () => {
+  const v = voiceSel.value;
+  if (!confirm(`Delete the voice ${v}?`)) return;
+  await fetch(`/voices/${encodeURIComponent(v)}`, { method: "DELETE" });
+  loadVoices();
+};
+const errText = (e) => (String(e.message || e).match(/<p>Message: (.*?)\.?<\/p>/) || [, e.message || e])[1];
+
+// ---- the voice maker: record or upload a clip with its words, or describe a voice ----
+let mode = "record", clip = null, recorder = null;
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  mode = b.dataset.mode;
+  document.querySelectorAll(".tabs button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+  document.querySelectorAll("[data-pane]").forEach((p) => p.hidden = p.dataset.pane !== mode);
+  clip = null; $("mine").hidden = true;
+});
+async function toWav(blob) {  // any clip the browser can decode -> 16-bit mono WAV at 24 kHz, as base64
+  const raw = await ears().context.decodeAudioData(await blob.arrayBuffer());
+  if (raw.duration < 3 || raw.duration > 30) throw new Error(`the clip is ${raw.duration.toFixed(1)} s; it must be 3 to 30 s`);
+  const off = new OfflineAudioContext(1, Math.ceil(raw.duration * 24000), 24000), src = off.createBufferSource();
+  src.buffer = raw; src.connect(off.destination); src.start();
+  const pcm = (await off.startRendering()).getChannelData(0), out = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  const str = (o, s) => [...s].forEach((ch, i) => out.setUint8(o + i, ch.charCodeAt(0)));
+  str(0, "RIFF"); out.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVEfmt "); out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, 24000, true); out.setUint32(28, 48000, true);
+  out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, "data"); out.setUint32(40, pcm.length * 2, true);
+  pcm.forEach((v, i) => out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+  const bytes = new Uint8Array(out.buffer);
+  let s = ""; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(s);
+}
+function hearMine(blob) { const el = $("mine"); el.src = URL.createObjectURL(blob); el.hidden = false; }
+$("rec").onclick = async () => {
+  if (recorder) return recorder.stop();
+  try {
+    const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true } });
+    const parts = [], src = listen(mic.getAudioTracks()[0]), t0 = Date.now();
+    recorder = new MediaRecorder(mic);
+    recorder.ondataavailable = (e) => parts.push(e.data);
+    const tick = setInterval(() => {
+      const s = (Date.now() - t0) / 1000;
+      $("recinfo").textContent = `${s.toFixed(0)} s / 12 s`;
+      if (s >= 12) recorder.stop();
+    }, 250);
+    recorder.onstop = () => {
+      clearInterval(tick); src.disconnect(); mic.getTracks().forEach((t) => t.stop());
+      recorder = null; $("rec").textContent = "Record again";
+      clip = new Blob(parts, { type: parts[0]?.type }); hearMine(clip);
+      $("recinfo").textContent = `${((Date.now() - t0) / 1000).toFixed(1)} s recorded: play it back, then save.`;
+    };
+    recorder.start(); $("rec").textContent = "Stop";
+  } catch (e) { $("recinfo").textContent = "No microphone: " + e.message; }
+};
+$("file").onchange = () => {
+  clip = $("file").files[0] || null;
+  if (clip && clip.size > 20e6) { clip = null; $("makestatus").textContent = "That file is over 20 MB."; return; }
+  if (clip) hearMine(clip);
+};
+$("save").onclick = async () => {
+  const say = (s) => $("makestatus").textContent = s, name = $("name").value.trim().toLowerCase();
+  const body = { name, consent: $("consent").checked };
+  try {
+    if (!body.consent) throw new Error("tick the box first: your own voice, or one you have permission to use");
+    if (mode === "describe") {
+      body.description = $("desc").value.trim();
+      if (!body.description) throw new Error("describe the voice first");
+      say("Making the voice from your words: about half a minute...");
+    } else {
+      if (!clip) throw new Error(mode === "record" ? "record the line first" : "choose a clip first");
+      body.words = mode === "record" ? $("line").textContent : $("words").value.trim();
+      body.wav = await toWav(clip);
+      say("Saving...");
+    }
+    $("save").disabled = true;
+    const r = await fetch("/voices", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(await r.text());
+    await loadVoices(name);
+    say(`Saved: ${name} is picked for your next call. Press Hear to listen.`);
+    $("consent").checked = false; clip = null; $("mine").hidden = true; $("name").value = "";
+  } catch (e) { say("Not saved: " + errText(e)); }
+  $("save").disabled = false;
+};
+
+// ---- the call ----
+function caption(id, who, text) {
+  const list = $("captions");
+  let li = list.querySelector(`[data-id="${id}"]`);
+  if (!li) { li = document.createElement("li"); li.dataset.id = id; li.dataset.who = who; li.className = who; list.append(li); }
+  li.textContent = text;
+  while (list.children.length > 4) list.firstChild.remove();
+}
 button.onclick = async () => {
   if (room) { await room.disconnect(); return; }
   button.disabled = true;
   status.textContent = "Connecting...";
+  $("captions").innerHTML = "";
   const attempt = new LivekitClient.Room();
   try {
     const reply = await fetch("/token", { method: "POST", headers: { "Content-Type": "application/json" },
-                                          body: JSON.stringify({ prompt: document.getElementById("prompt").value }) });
+                                          body: JSON.stringify({ prompt: $("prompt").value, voice: voiceSel.value }) });
     if (!reply.ok) throw new Error(reply.status + " " + reply.statusText);
     const { url, token } = await reply.json();
     attempt.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
-      if (track.kind === "audio") document.body.appendChild(track.attach());
+      if (track.kind !== "audio") return;
+      document.body.appendChild(track.attach());
+      listen(track.mediaStreamTrack);
+    });
+    // the agent's words, as it speaks them, and what it heard you say (LiveKit's lk.transcription text streams)
+    attempt.registerTextStreamHandler("lk.transcription", async (reader, from) => {
+      const id = reader.info.attributes?.["lk.segment_id"] || reader.info.id;
+      const who = from.identity.startsWith("caller-") ? "you" : "ai";
+      let text = "";
+      for await (const chunk of reader) { text += chunk; caption(id, who, text); }
     });
     attempt.on(LivekitClient.RoomEvent.Disconnected, () => {
       if (room !== attempt) return;
       room = null;
-      button.textContent = "Call"; button.className = "";
+      button.textContent = "Call"; button.classList.remove("on");
       status.textContent = "Call ended.";
-      document.querySelectorAll("audio").forEach((a) => a.remove());
+      document.querySelectorAll("audio:not([id])").forEach((a) => a.remove());
     });
     await attempt.connect(url, token);
     await attempt.localParticipant.setMicrophoneEnabled(true);
+    const mic = attempt.localParticipant.getTrackPublication(LivekitClient.Track.Source.Microphone)?.track;
+    if (mic) listen(mic.mediaStreamTrack);
     room = attempt;
-    button.textContent = "Hang up"; button.className = "on";
-    status.textContent = "On the call. Waiting for the agent to say hello...";
-    attempt.on(LivekitClient.RoomEvent.ParticipantConnected, () => { status.textContent = "On the call."; });
+    button.textContent = "Hang up"; button.classList.add("on");
+    status.textContent = "On the call. Waiting for the AI to say hello...";
+    attempt.on(LivekitClient.RoomEvent.ParticipantConnected, () => { status.textContent = "On the call: " + (voiceSel.value || "voice from .env"); });
   } catch (e) {
     await attempt.disconnect();  // a room that connected but got no microphone is left, not kept running
-    document.querySelectorAll("audio").forEach((a) => a.remove());
+    document.querySelectorAll("audio:not([id])").forEach((a) => a.remove());
     status.textContent = "Could not start the call: " + e.message;
   }
   button.disabled = false;
 };
+loadVoices();
 </script>
 </html>

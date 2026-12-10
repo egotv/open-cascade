@@ -19,7 +19,7 @@ def test_agent_talks_to_the_local_speech_server():
         heard.append(wav)
         return "hello there"
 
-    def speak(text, voice):
+    def speak(text, voice, instructions):
         said.append((text, voice))
         yield b"\1\0" * 1200
         yield b"\2\0" * 1200
@@ -65,9 +65,10 @@ def test_wav_to_float():
     assert speech.pcm([1.5, -1.0, 0.0]) == b"\xff\x7f\x01\x80\0\0"
 
 
-def test_mika_loads_breeze_with_the_shipped_clip_and_a_preset_loads_customvoice(monkeypatch):
+def test_mika_loads_breeze_with_the_shipped_clip_and_a_preset_loads_customvoice(monkeypatch, tmp_path):
     """load_tts with stand-in MLX modules: mika -> Breeze TTS 2 (4-bit) cloning serve/voices/mika.*, 2 GiB cache cap,
-    a warm-up; another voice asked of it -> ValueError (the 400); aiden -> the Qwen3-TTS CustomVoice preset"""
+    a warm-up; any other clip in voices/ per request, with no reload; a description -> Breeze's voice design (CFG 4);
+    a voice with no clip -> ValueError (the 400); aiden -> the Qwen3-TTS CustomVoice preset, which refuses clips"""
     loaded, calls, limit = [], [], []
     model = type("M", (), {"generate": lambda self, **kw: calls.append(kw) or iter([type("R", (), {"audio": [0.5]})()])})()
     core, utils = type(sys)("mlx.core"), type(sys)("mlx_audio.tts.utils")
@@ -84,12 +85,23 @@ def test_mika_loads_breeze_with_the_shipped_clip_and_a_preset_loads_customvoice(
     assert list(speak("Hi.", "Mika")) == [speech.pcm([0.5])]
     assert calls[1]["ref_audio"] == os.path.join(speech.VOICES, "mika.wav") and calls[1]["stream"]
     assert calls[1]["ref_text"] == open(os.path.join(speech.VOICES, "mika.txt")).read().strip() != ""
-    with pytest.raises(ValueError, match="TTS_VOICE=aiden"):
-        next(speak("Hi.", "aiden"))
+    shipped = speech.VOICES
+    monkeypatch.setattr(speech, "VOICES", str(tmp_path))
+    (tmp_path / "kris.wav").write_bytes(b"RIFF"), (tmp_path / "kris.txt").write_text("my words\n")
+    assert list(speak("Hi.", "kris")) and calls[-1]["ref_audio"] == str(tmp_path / "kris.wav") and calls[-1]["ref_text"] == "my words"
+    assert list(speak("Hi.", "", "a deep old man")) and calls[-1]["instruct"] == "a deep old man" and calls[-1]["cfg_scale"] == 4.0
+    assert "ref_audio" not in calls[-1] and loaded == [speech.BREEZE["mlx"]]  # one model, loaded once
+    for bad in ("aiden", "../kris"):
+        with pytest.raises(ValueError, match="no clip"):
+            next(speak("Hi.", bad))
+    monkeypatch.setattr(speech, "VOICES", shipped)
 
     speak = speech.load_tts("mlx", "", "aiden")
     assert list(speak("Hi.", "aiden")) and loaded[-1] == speech.TTS["mlx"]
     assert calls[-1]["voice"] == "aiden" and "ref_audio" not in calls[-1]
+    for voice, instructions in (("mika", ""), ("aiden", "a deep old man")):
+        with pytest.raises(ValueError, match="clip voice"):
+            next(speak("Hi.", voice, instructions))
     with pytest.raises(SystemExit, match="a name, not a path"):
         speech.load_tts("mlx", "", "../x")
 
@@ -97,7 +109,7 @@ def test_mika_loads_breeze_with_the_shipped_clip_and_a_preset_loads_customvoice(
 @pytest.mark.parametrize("voice", [123, 0, False, [], {}])
 def test_a_voice_that_is_not_a_string_is_a_400(voice):
     async def run():
-        runner = web.AppRunner(speech.app(None, lambda text, voice: iter([b"\0\0"])))
+        runner = web.AppRunner(speech.app(None, lambda text, voice, instructions: iter([b"\0\0"])))
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()

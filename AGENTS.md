@@ -71,7 +71,8 @@ from `.env.example` on first run; the shell environment wins over `.env`.
   `STT_BASE_URL`.
 - Voice: `TTS_VOICE=aiden` (or ryan, serena, ...: local, Apache-2.0); `TTS_PROVIDER=cartesia`, `elevenlabs`, `openai`
   with the key; or `openai-compatible` + `TTS_BASE_URL`. A clip `<name>.wav` + `<name>.txt` in `serve/voices/` is a voice;
-  use only a voice the user has the right to use.
+  use only a voice the user has the right to use. The page's *Make a voice* saves one (record, upload, or describe;
+  the user ticks the consent box themselves, never an agent for them); no restart needed.
 - Room server: LiveKit Cloud via `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`.
 
 Tests: `uv run pytest -q` (no network, no models). More detail: `README.md`.

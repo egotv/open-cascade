@@ -38,3 +38,99 @@ def test_too_long_or_bad_body(post):
     assert post(json.dumps({"prompt": "x" * (MAX_PROMPT + 1)}).encode())[0] == 413
     assert post(b"not json")[0] == 400
     assert post(b"")[0] == 200  # no prompt: the agent falls back to PROMPT_FILE or the neutral line
+
+
+def call(port, method, path, body=None):
+    data = json.dumps(body).encode() if isinstance(body, dict) else body
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method)
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+@pytest.fixture
+def site(monkeypatch, tmp_path):
+    """the page server with serve/voices/ in tmp_path (mika in it), and a stand-in speech server: -> (port, asked)"""
+    (tmp_path / "mika.wav").write_bytes(b"x"), (tmp_path / "mika.txt").write_text("words\n")
+    monkeypatch.setattr(server, "VOICES", tmp_path)
+    for k in ("TTS_PROVIDER", "TTS_VOICE"):
+        monkeypatch.delenv(k, raising=False)
+    asked = []
+    monkeypatch.setattr(server, "speech", lambda text, voice="", instructions="": asked.append((text, voice, instructions)) or clip(10))
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd.server_address[1], asked
+    httpd.shutdown()
+
+
+def clip(seconds, rate=24000, channels=1):
+    import io, wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(channels), w.setsampwidth(2), w.setframerate(rate)
+        w.writeframes(b"\0\0" * int(seconds * rate) * channels)
+    return buf.getvalue()
+
+
+def test_the_page_and_its_logo_load_with_nothing_else_running(site):
+    port, _ = site
+    assert call(port, "GET", "/")[0] == 200 and b"Make a voice" in call(port, "GET", "/")[1]
+    assert call(port, "GET", "/ego.svg")[0] == 200
+    assert call(port, "GET", "/server.py")[0] == 404
+
+
+def test_make_a_voice_from_a_clip_then_call_with_it(site, tmp_path):
+    port, asked = site
+    assert json.loads(call(port, "GET", "/voices")[1]) == {"voices": ["mika"], "default": "mika", "maker": True}
+    wav = base64.b64encode(clip(10)).decode()
+    good = {"name": "Kris-1", "consent": True, "words": " Hey,  it's me. ", "wav": wav}
+    assert call(port, "POST", "/voices", {**good, "consent": False})[0] == 400  # no tick, no voice
+    assert call(port, "POST", "/voices", good) == (200, b'{"name": "kris-1"}')
+    assert (tmp_path / "kris-1.txt").read_text() == "Hey, it's me.\n" and (tmp_path / "kris-1.wav").read_bytes() == clip(10)
+    assert json.loads(call(port, "GET", "/voices")[1])["voices"] == ["kris-1", "mika"]
+    assert call(port, "POST", "/voices", good)[0] == 400  # the name is taken
+    code, body = call(port, "GET", "/voices/kris-1/sample")
+    assert code == 200 and body[:4] == b"RIFF" and asked[-1][1] == "kris-1"
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/token", json.dumps({"voice": "kris-1"}).encode(), method="POST")
+    claims = json.loads(base64.urlsafe_b64decode(json.loads(urllib.request.urlopen(req).read())["token"].split(".")[1] + "=="))
+    assert claims["attributes"] == {"voice": "kris-1"}
+    assert call(port, "POST", "/token", {"voice": "nobody"})[0] == 400
+    assert call(port, "DELETE", "/voices/mika")[0] == 404 and call(port, "DELETE", "/voices/kris-1")[0] == 200
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["mika.txt", "mika.wav"]
+
+
+def test_make_a_voice_from_a_description(site, tmp_path):
+    port, asked = site
+    assert call(port, "POST", "/voices", {"name": "old-man", "consent": True, "description": "a deep old man"})[0] == 200
+    assert asked == [(server.DESIGN_LINE, "", "a deep old man")]
+    assert (tmp_path / "old-man.txt").read_text() == server.DESIGN_LINE + "\n"
+
+
+@pytest.mark.parametrize("body", [
+    {"name": "../x", "consent": True, "words": "hi", "wav": base64.b64encode(clip(10)).decode()},  # a path
+    {"name": "aiden", "consent": True, "words": "hi", "wav": base64.b64encode(clip(10)).decode()},  # a preset
+    {"name": "a", "consent": True, "words": "", "wav": base64.b64encode(clip(10)).decode()},  # no words
+    {"name": "a", "consent": True, "words": "hi", "wav": base64.b64encode(clip(2)).decode()},  # too short
+    {"name": "a", "consent": True, "words": "hi", "wav": base64.b64encode(clip(31, 8000)).decode()},  # too long
+    {"name": "a", "consent": True, "words": "hi", "wav": base64.b64encode(clip(10, channels=2)).decode()},  # stereo
+    {"name": "a", "consent": True, "words": "hi", "wav": "not base64!"},
+    {"name": "a", "consent": True, "words": "hi", "wav": base64.b64encode(b"RIFF not a wav").decode()},
+])
+def test_bad_voices_are_refused_and_nothing_is_written(site, tmp_path, body):
+    assert call(site[0], "POST", "/voices", body)[0] == 400
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["mika.txt", "mika.wav"]
+
+
+def test_upload_size_cap_and_no_maker_without_breeze(site, monkeypatch, tmp_path):
+    port, _ = site
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", port)
+    c.putrequest("POST", "/voices"), c.putheader("Content-Length", str(server.MAX_CLIP + 1)), c.endheaders()
+    assert c.getresponse().status == 413  # refused on the header, before the body is read
+    monkeypatch.setenv("TTS_VOICE", "aiden")  # a Qwen3-TTS preset: no clips, no maker
+    assert json.loads(call(port, "GET", "/voices")[1]) == {"voices": list(server.PRESETS), "default": "aiden", "maker": False}
+    assert call(port, "POST", "/voices", {"name": "a", "consent": True, "description": "x"})[0] == 400
+    monkeypatch.setenv("TTS_PROVIDER", "cartesia")  # hosted: the voice is set in .env
+    assert json.loads(call(port, "GET", "/voices")[1])["voices"] == []
