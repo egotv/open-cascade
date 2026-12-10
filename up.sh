@@ -7,6 +7,8 @@
 # started, and nothing else. For scripts and AI agents: ACCEPT_LICENCES=1 ./up.sh, only after the user has read the notice.
 set -eu
 cd "$(dirname "$0")"
+# where the uv and LiveKit installers put their programs, so a second run finds what the first installed
+export PATH="${UV_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}:$HOME/.local/bin:$PATH"
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*)
   echo "On Windows, run this in WSL2 (https://learn.microsoft.com/windows/wsl/install): in an Ubuntu terminal, clone the"
   echo "repo there and run ./up.sh. With an NVIDIA card and its Windows driver, the GPU works inside WSL2."; exit 1 ;;
@@ -60,14 +62,13 @@ NOTICE
   setenv ACCEPT_LICENCES 1; echo "answer kept in .env (ACCEPT_LICENCES=1): not asked again"
 fi
 
-command -v uv >/dev/null || { need uv "curl -LsSf https://astral.sh/uv/install.sh | sh"
-  export PATH="${UV_INSTALL_DIR:-${XDG_BIN_HOME:-$HOME/.local/bin}}:$PATH"; }
+command -v uv >/dev/null || need uv "curl -LsSf https://astral.sh/uv/install.sh | sh"
 
 mkdir -p logs
 pids=""
 stop() { trap - EXIT INT TERM; for p in $pids; do kill -TERM -- "-$p" 2>/dev/null || true; done; wait 2>/dev/null; }
 trap stop EXIT
-trap exit INT TERM
+trap exit INT TERM HUP
 # each process started gets its own process group (set -m around the &), so stop() takes its children too
 start() {
   name=$1; shift; echo "starting $name (logs/$name.log)"
@@ -112,7 +113,6 @@ case "$livekit_url" in "" | ws://127.0.0.1* | ws://localhost*)  # before any mod
     else
       mkdir -p "$HOME/.local/bin"
       need livekit-server "curl -sSL https://get.livekit.io | INSTALL_PATH=\"\$HOME/.local/bin\" bash"
-      export PATH="$HOME/.local/bin:$PATH"
     fi
   fi ;;
 esac
