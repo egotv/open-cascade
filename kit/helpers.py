@@ -178,7 +178,7 @@ def pick_weights(engine, mem_gb, gpu_gb, local_speech):
     """The build for this machine when MODEL_WEIGHTS is blank -> (BUILDS key, why, settings ./up.sh sets unless already set).
     Key None: no local route, and why says what to do. engine: platform(); mem_gb: memory (a Mac); gpu_gb: the first GPU's
     memory (NVIDIA); local_speech: STT_PROVIDER or TTS_PROVIDER is local. Limits: README, What Mac you need and the NVIDIA table."""
-    mem, gpu = f"{mem_gb:.0f} GB of memory", f"a {gpu_gb:.0f} GB GPU"
+    mem, gpu = f"{mem_gb:.0f} GB of memory", f"GPU with {gpu_gb:.0f} GB"
     if engine == "mlx":
         if mem_gb >= 64:
             return "mlx-6bit", f"{mem}: room for the 6-bit build (a whole call peaks near 37 GB)", {}

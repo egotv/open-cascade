@@ -92,7 +92,7 @@ disk = next(p for p in (hub, *hub.parents) if p.exists())
 try:
     weights, lines, exports, stop = plan(e, engine, int(e["MEM"]) / 2**30, int(e["GPU"]) / 1024, shutil.disk_usage(disk).free / 1e9, cached)
 except ValueError as err:
-    weights, lines, exports, stop = None, [], {}, str(err) + " (in .env)"
+    weights, lines, exports, stop = None, [], {}, str(err)
 for line in lines: print("echo " + shlex.quote(line))
 if stop: print("echo; echo " + shlex.quote(stop) + "; exit 1"); sys.exit()
 cfg = config(e)
