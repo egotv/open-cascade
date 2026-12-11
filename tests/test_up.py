@@ -34,7 +34,7 @@ def test_set_weights_win_and_the_disk_is_checked(tmp_path):
 
 def test_blank_weights_pick_a_build():
     weights, lines, _, stop = plan({}, "mlx", 64, 0, 500, lambda r: False)
-    assert weights == "ego-ai/Gemma-4-31b-Persona-Voice-mlx-6bit" and stop is None and "24.9 GB" in lines[-1]
+    assert weights == "ego-ai/Gemma-4-31B-Persona-Voice-mlx-6bit" and stop is None and "24.9 GB" in lines[-1]
     _, _, exports, _ = plan({"MAX_LEN": "4000"}, "cuda", 0, 45, 500, lambda r: False)
     assert exports == {}  # a setting already made is kept
 

@@ -2,15 +2,15 @@
 
 **Open-source humanlike speech-to-speech, fully local alternative to GPT-Live (beat it 17 to 9 in blind calls)**
 
-LiveKit for the room, NVIDIA Parakeet for speech to text, our [Gemma 4 31B fine-tune](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) for replies, and Breeze TTS 2 for voice. Every part runs fully local on your own Mac or GPU, or swaps in `.env` for `TTS_PROVIDER=cartesia`, Deepgram STT, LiveKit Cloud, or any `/v1/chat/completions` model.
+LiveKit for the room, NVIDIA Parakeet for speech to text, our [Gemma 4 31B fine-tune](https://huggingface.co/ego-ai/Gemma-4-31B-Persona-Voice-GGUF) for replies, and Breeze TTS 2 for voice. Every part runs fully local on your own Mac or GPU, or swaps in `.env` for `TTS_PROVIDER=cartesia`, Deepgram STT, LiveKit Cloud, or any `/v1/chat/completions` model.
 
 In blind human phone calls against OpenAI GPT-Live, 31 paid callers picked `open-cascade + Cartesia voice` nearly 2 to 1 overall and rated it **4.00 out of 5** on sounding like a real person.
 
-[![Try it in your browser](https://img.shields.io/badge/-Try%20it%20in%20your%20browser-10B981?style=for-the-badge)](https://oc.egoai.com/) [![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Download GGUF](https://img.shields.io/badge/-Download%20GGUF-475569?style=for-the-badge)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
+[![Try it in your browser](https://img.shields.io/badge/-Try%20it%20in%20your%20browser-10B981?style=for-the-badge)](https://oc.egoai.com/) [![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/ego-ai/Gemma-4-31B-Persona-Voice-GGUF) [![Download GGUF](https://img.shields.io/badge/-Download%20GGUF-475569?style=for-the-badge)](https://huggingface.co/ego-ai/Gemma-4-31B-Persona-Voice-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
 
 Calls on the try page are recorded and kept by Ego (audio, words and timing). [Connect your own client](https://oc.egoai.com/#connect).
 
-[![One real 82-second call (watch)](docs/call.jpg)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice/blob/main/video/one-call.mp4)
+[![One real 82-second call (watch)](docs/call.jpg)](https://huggingface.co/ego-ai/Gemma-4-31B-Persona-Voice/blob/main/video/one-call.mp4)
 
 One real call with our hosted build, in one of our character voices.
 
@@ -111,7 +111,7 @@ On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (d
 |---|---|---|---|
 | 80 GB (A100, H100) | merged weights, FP8 at load | as the example | A100 SXM 80 GB: a 13-minute call, 82 of 82 caller lines answered, reply gap median 1.83 s (max 2.96 s), first audio from the voice 0.21 s, GPU peak 71.2 GiB; room for 35,148 tokens of calls (2.1 full-length calls) |
 | 48 GB (A40, A6000, L40S) | merged weights, FP8 at load | `MAX_LEN=2000` on Ampere (A40, A6000): only ~1.7 GiB is left for the calls, ~2,000 tokens, about 10-15 turns | A40 48 GB: a 3-minute call, 15 of 15 answered, reply gap median 2.17 s (max 4.21 s), first audio 0.20-0.27 s, GPU peak 44.3 GiB. An L40S (FP8 cache) holds about twice as much, not measured |
-| 24 GB (RTX 4090, 3090, A10) | 4-bit W4A16 (`ego-ai/Gemma-4-31b-Persona-Voice-W4A16`) with hosted speech, or GGUF Q4_K_M in llama.cpp | `GPU_MEM=0.95`, `TTS_PROVIDER` and `STT_PROVIDER` hosted | the model alone (RTX PRO 6000 held to 22.9 GiB): weights 17.4 GiB, 12,966 tokens of context with one call at a time (`--max-num-seqs 1`); a whole call on a 24 GB card not measured |
+| 24 GB (RTX 4090, 3090, A10) | 4-bit W4A16 (`ego-ai/Gemma-4-31B-Persona-Voice-W4A16`) with hosted speech, or GGUF Q4_K_M in llama.cpp | `GPU_MEM=0.95`, `TTS_PROVIDER` and `STT_PROVIDER` hosted | the model alone (RTX PRO 6000 held to 22.9 GiB): weights 17.4 GiB, 12,966 tokens of context with one call at a time (`--max-num-seqs 1`); a whole call on a 24 GB card not measured |
 
 First start on those pods: the model ready in 90-283 s (it compiles once), the speech server in 50-161 s (it downloads 8 GB the first time).
 
@@ -194,10 +194,10 @@ Both scripts take `MODEL_WEIGHTS`: a Hugging Face id (downloaded on first start 
 
 - **MLX (Apple Silicon):** `sh serve/mlx/start.sh <MODEL_WEIGHTS>` serves it on http://127.0.0.1:8201/v1. Then `MODEL_BASE_URL=http://127.0.0.1:8201/v1` and `MODEL_NAME=default_model` (mlx_lm.server's name for its `--model`, an id or a folder alike). `serve/mlx/mlxserve.py` is mlx_lm.server 0.32.2 with its prompt cache patched: each turn ends with a note after the caller's line, and stock mlx_lm.server then re-reads the whole prompt every turn.
 - **vLLM (NVIDIA):** `sh serve/vllm.sh <MODEL_WEIGHTS>` serves it as model `call` on port 8000, with vLLM 0.31.0, on one GPU (`TP=2` for two), with a 16384-token context. Then `MODEL_BASE_URL=http://<host>:8000/v1`, `MODEL_NAME=call`. Base model plus a LoRA adapter instead of merged weights: `ADAPTER=<id or folder> sh serve/vllm.sh google/gemma-4-31B-it`.
-- **llama.cpp (GGUF, any machine llama.cpp runs on):** start llama-server with a build from [Gemma-4-31b-Persona-Voice-GGUF](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF), then point `./up.sh` at it; it starts no model server of its own:
+- **llama.cpp (GGUF, any machine llama.cpp runs on):** start llama-server with a build from [Gemma-4-31B-Persona-Voice-GGUF](https://huggingface.co/ego-ai/Gemma-4-31B-Persona-Voice-GGUF), then point `./up.sh` at it; it starts no model server of its own:
 
   ```sh
-  llama-server --hf-repo ego-ai/Gemma-4-31b-Persona-Voice-GGUF --hf-file Gemma-4-31b-Persona-Voice-Q4_K_M.gguf \
+  llama-server --hf-repo ego-ai/Gemma-4-31B-Persona-Voice-GGUF --hf-file Gemma-4-31B-Persona-Voice-Q4_K_M.gguf \
     --jinja --reasoning off -ngl 999 -fa on -c 16384 --alias call --host 127.0.0.1 --port 8090
   MODEL_BASE_URL=http://127.0.0.1:8090/v1 MODEL_NAME=call ./up.sh
   ```
@@ -207,15 +207,15 @@ Both scripts take `MODEL_WEIGHTS`: a Hugging Face id (downloaded on first start 
 
 ## MODEL_WEIGHTS
 
-The call model is Gemma 4 31B instruct with our call fine-tune merged in, Apache-2.0: [Gemma-4-31b-Persona-Voice](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF).
+The call model is Gemma 4 31B instruct with our call fine-tune merged in, Apache-2.0: [Gemma-4-31B-Persona-Voice](https://huggingface.co/ego-ai/Gemma-4-31B-Persona-Voice-GGUF).
 
 | `MODEL_WEIGHTS` | for | size |
 |---|---|---|
-| `ego-ai/Gemma-4-31b-Persona-Voice-mlx-4bit` | a Mac (MLX, the default; no convert step) | 17.3 GB |
-| `ego-ai/Gemma-4-31b-Persona-Voice-mlx-6bit` | a Mac, optional | 24.9 GB |
-| `ego-ai/Gemma-4-31b-Persona-Voice` | NVIDIA, merged BF16 (vLLM, FP8 at load), 48 GB+ | 62.5 GB |
-| `ego-ai/Gemma-4-31b-Persona-Voice-W4A16` | NVIDIA 24 GB cards (vLLM) | 19.1 GB |
-| `ego-ai/Gemma-4-31b-Persona-Voice-GGUF` | llama.cpp, LM Studio, Ollama: not a `MODEL_WEIGHTS` value; serve it yourself and set `MODEL_BASE_URL` (see llama.cpp above) | 16.7-32.6 GB per file |
+| `ego-ai/Gemma-4-31B-Persona-Voice-mlx-4bit` | a Mac (MLX, the default; no convert step) | 17.3 GB |
+| `ego-ai/Gemma-4-31B-Persona-Voice-mlx-6bit` | a Mac, optional | 24.9 GB |
+| `ego-ai/Gemma-4-31B-Persona-Voice` | NVIDIA, merged BF16 (vLLM, FP8 at load), 48 GB+ | 62.5 GB |
+| `ego-ai/Gemma-4-31B-Persona-Voice-W4A16` | NVIDIA 24 GB cards (vLLM) | 19.1 GB |
+| `ego-ai/Gemma-4-31B-Persona-Voice-GGUF` | llama.cpp, LM Studio, Ollama: not a `MODEL_WEIGHTS` value; serve it yourself and set `MODEL_BASE_URL` (see llama.cpp above) | 16.7-32.6 GB per file |
 
 The Mac builds, measured on an M5 Ultra (memory = the model server's footprint; the peak is from a test driver that keeps 16 long prompts cached, more than a call does):
 
