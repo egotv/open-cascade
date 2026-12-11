@@ -3,7 +3,7 @@ import os, shutil, subprocess
 from pathlib import Path
 
 import pytest
-from kit.helpers import BUILDS, HOSTED, pick_weights, plan
+from kit.helpers import HOSTED, pick_weights, plan
 
 REPO = Path(__file__).parent.parent
 HOSTED_ONLY = {"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia", "DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
@@ -33,17 +33,10 @@ def test_set_weights_win_and_the_disk_is_checked(tmp_path):
 
 
 def test_blank_weights_pick_a_build():
-    pub = {k: (w.replace("{{ORG}}/{{NAME}}", "org/name"), gb) for k, (w, gb) in BUILDS.items()}
-    import kit.helpers as h
-    old, h.BUILDS = h.BUILDS, pub
-    try:
-        weights, lines, _, stop = plan({}, "mlx", 64, 0, 500, lambda r: False)
-        assert weights == "org/name-mlx-6bit" and stop is None and "24.9 GB" in lines[-1]
-        _, _, exports, _ = plan({"MAX_LEN": "4000"}, "cuda", 0, 45, 500, lambda r: False)
-        assert exports == {}  # a setting already made is kept
-    finally:
-        h.BUILDS = old
-    assert "not named yet" in plan({}, "mlx", 64, 0, 500, lambda r: False)[3]  # placeholders until published
+    weights, lines, _, stop = plan({}, "mlx", 64, 0, 500, lambda r: False)
+    assert weights == "ego-ai/Gemma-4-31b-Persona-Voice-mlx-6bit" and stop is None and "24.9 GB" in lines[-1]
+    _, _, exports, _ = plan({"MAX_LEN": "4000"}, "cuda", 0, 45, 500, lambda r: False)
+    assert exports == {}  # a setting already made is kept
 
 
 def test_no_local_route_says_what_to_do():
@@ -94,6 +87,7 @@ def test_up_asks_once_and_installs_nothing_unasked(tmp_path):
     ({"TTS_VOICE": "aiden"}, (TURN, PARAKEET, MODEL), (BREEZE, HOSTED_LINE)),
     ({"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia"}, (TURN, MODEL, HOSTED_LINE), (BREEZE, PARAKEET)),
     ({"MODEL_BASE_URL": "https://api.example.com/v1"}, (BREEZE, TURN, PARAKEET, HOSTED_LINE), (MODEL,)),
+    ({"MODEL_BASE_URL": "http://127.0.0.1:8090/v1"}, (BREEZE, TURN, PARAKEET, MODEL), (HOSTED_LINE,)),  # llama-server here
 ])
 def test_notice_lists_only_what_this_setup_uses(tmp_path, env, shown, hidden):
     out = up(tmp_path, env).stdout

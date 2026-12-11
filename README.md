@@ -1,8 +1,8 @@
 # open-cascade
 
-**An open-source engine for speech-to-speech calls that runs on local models only.** LiveKit runs the room, NVIDIA Parakeet turns speech into text, our phone-call model ([{{NAME}}]({{HF_URL}}), a Gemma 4 31B fine-tune) writes the replies and Breeze TTS 2 speaks them. One command starts it all on an Apple Silicon Mac or a Linux machine with an NVIDIA card, with no accounts or keys. Paste a prompt, press Call and talk.
+**An open-source engine for speech-to-speech calls that runs on local models only.** LiveKit runs the room, NVIDIA Parakeet turns speech into text, our phone-call model ([Gemma-4-31b-Persona-Voice](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice), a Gemma 4 31B fine-tune) writes the replies and Breeze TTS 2 speaks them. One command starts it all on an Apple Silicon Mac or a Linux machine with an NVIDIA card, with no accounts or keys. Paste a prompt, press Call and talk.
 
-[![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)]({{HF_URL}}) [![GGUF](https://img.shields.io/badge/-GGUF-475569?style=for-the-badge)]({{HF_URL}}-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
+[![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) [![GGUF](https://img.shields.io/badge/-GGUF-475569?style=for-the-badge)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
 
 {{VIDEO}}
 
@@ -29,7 +29,7 @@ agent.py:  VAD -> turn detector -> speech to text -> the model (/v1/chat/complet
 ## Quick start: one command
 
 ```sh
-git clone {{GITHUB_URL}} && cd open-cascade && ./up.sh
+git clone https://github.com/egotv/open-cascade && cd open-cascade && ./up.sh
 ```
 
 Then open http://127.0.0.1:8080, paste a prompt and press Call. Headphones help. An AI coding agent setting this up for you: point it at [AGENTS.md](AGENTS.md).
@@ -69,7 +69,7 @@ On one GPU the model and the voice share the card: vLLM takes `GPU_MEM` of it (d
 |---|---|---|---|
 | 80 GB (A100, H100) | merged weights, FP8 at load | as the example | A100 SXM 80 GB: a 13-minute call, 82 of 82 caller lines answered, reply gap median 1.83 s (max 2.96 s), first audio from the voice 0.21 s, GPU peak 71.2 GiB; room for 35,148 tokens of calls (2.1 full-length calls) |
 | 48 GB (A40, A6000, L40S) | merged weights, FP8 at load | `MAX_LEN=2000` on Ampere (A40, A6000): only ~1.7 GiB is left for the calls, ~2,000 tokens, about 10-15 turns | A40 48 GB: a 3-minute call, 15 of 15 answered, reply gap median 2.17 s (max 4.21 s), first audio 0.20-0.27 s, GPU peak 44.3 GiB. An L40S (FP8 cache) holds about twice as much, not measured |
-| 24 GB (RTX 4090, 3090, A10) | 4-bit W4A16 (`{{ORG}}/{{NAME}}-W4A16`) with hosted speech, or GGUF Q4_K_M in llama.cpp | `GPU_MEM=0.95`, `TTS_PROVIDER` and `STT_PROVIDER` hosted | the model alone (RTX PRO 6000 held to 22.9 GiB): weights 17.4 GiB, 12,966 tokens of context with one call at a time (`--max-num-seqs 1`); a whole call on a 24 GB card not measured |
+| 24 GB (RTX 4090, 3090, A10) | 4-bit W4A16 (`ego-ai/Gemma-4-31b-Persona-Voice-W4A16`) with hosted speech, or GGUF Q4_K_M in llama.cpp | `GPU_MEM=0.95`, `TTS_PROVIDER` and `STT_PROVIDER` hosted | the model alone (RTX PRO 6000 held to 22.9 GiB): weights 17.4 GiB, 12,966 tokens of context with one call at a time (`--max-num-seqs 1`); a whole call on a 24 GB card not measured |
 
 First start on those pods: the model ready in 90-283 s (it compiles once), the speech server in 50-161 s (it downloads 8 GB the first time).
 
@@ -109,10 +109,10 @@ Create a project at https://cloud.livekit.io. Put its URL (`wss://<project>.live
 
 `serve/speech.py`, one process on `127.0.0.1:8301`, the same code on a Mac and on Linux:
 
-| part | model | runs on | download | memory (makers' sizes; not measured) |
+| part | model | runs on | download | memory |
 |---|---|---|---|---|
 | speech to text | NVIDIA Parakeet TDT 0.6B v3, int8 ONNX ([onnx-asr](https://github.com/istupakov/onnx-asr)) | the CPU, both platforms | 0.67 GB | about 1 GB |
-| voice (default, Mika) | Breeze TTS 2: Mac `mlx-community/Breeze-TTS-2-mlx-4bit`; NVIDIA `BreezeBlue/Breeze-TTS-2` (bf16) | Mac: MLX ([mlx-audio](https://github.com/Blaizzy/mlx-audio)); NVIDIA: the GPU ([the maker's code](https://github.com/breezeblue-ai/breeze-tts)) | Mac 3.0 GB; NVIDIA 7.7 GB | Mac: measured below; NVIDIA: about 7.7 GiB (maker's figure) |
+| voice (default, Mika) | Breeze TTS 2: Mac `mlx-community/Breeze-TTS-2-mlx-4bit`; NVIDIA `BreezeBlue/Breeze-TTS-2` (bf16) | Mac: MLX ([mlx-audio](https://github.com/Blaizzy/mlx-audio)); NVIDIA: the GPU ([the maker's code](https://github.com/breezeblue-ai/breeze-tts)) | Mac 3.0 GB; NVIDIA 7.7 GB | Mac: measured below; NVIDIA: 8.25 GiB peak (measured, A40) |
 | voice (a preset instead) | Qwen3-TTS 12Hz 0.6B CustomVoice, bf16 | Mac: MLX (mlx-audio); NVIDIA: the GPU ([qwen-tts](https://github.com/QwenLM/Qwen3-TTS)) | 2.5 GB | about 3 GB |
 
 Speech to text is not streaming: LiveKit's voice detector waits for the caller to stop (0.55 s of quiet), then the turn's audio goes to the server, and its transcription time (a fraction of a second on a recent CPU, not measured) is added before the reply starts. The voice streams as it is made, except a Qwen3-TTS preset voice on NVIDIA, where each sentence comes whole.
@@ -131,7 +131,7 @@ On a Mac the default is the 4-bit MLX port. Measured on an M5 Ultra (one process
 | 8-bit | 5.2 GB | 7.3 GB (7.6) | 0.13-0.19 s | 0.34-0.37 | 3 |
 | bf16 | 8.2 GB | 10.3 GB (10.5) | 0.14-0.24 s | 0.37-0.41 | 4 |
 
-Another size: `TTS_MODEL=mlx-community/Breeze-TTS-2-mlx-8bit` or `mlx-community/Breeze-TTS-2-mlx`. On NVIDIA the maker's code is fetched on first start (it is not on PyPI: `github.com/breezeblue-ai/breeze-tts` at commit `a43d19e7`, into `~/.cache/open-cascade/`), runs eager with PyTorch 2.9.1, and makes each sentence from the whole text; it has not been run on NVIDIA yet.
+Another size: `TTS_MODEL=mlx-community/Breeze-TTS-2-mlx-8bit` or `mlx-community/Breeze-TTS-2-mlx`. On NVIDIA the maker's code is fetched on first start (it is not on PyPI: `github.com/breezeblue-ai/breeze-tts` at commit `a43d19e7`, into `~/.cache/open-cascade/`), runs with PyTorch 2.9.1 and two of the maker's fast stages (CUDA graphs), and makes each sentence from the whole text, streaming its audio. Measured on an A40: first audio 0.15-0.19 s, real-time factor 0.61-0.80, peak 8.25 GiB.
 
 ## Add your own TTS
 
@@ -151,21 +151,29 @@ The agent talks to any OpenAI-compatible `/v1/chat/completions`. Set `MODEL_BASE
 Both scripts take `MODEL_WEIGHTS`: a Hugging Face id (downloaded on first start into the Hugging Face cache) or a local folder. `./up.sh` runs the right one for you. Each makes its own Python environment with uv on first run.
 
 - **MLX (Apple Silicon):** `sh serve/mlx/start.sh <MODEL_WEIGHTS>` serves it on http://127.0.0.1:8201/v1. Then `MODEL_BASE_URL=http://127.0.0.1:8201/v1` and `MODEL_NAME=default_model` (mlx_lm.server's name for its `--model`, an id or a folder alike). `serve/mlx/mlxserve.py` is mlx_lm.server 0.32.2 with its prompt cache patched: each turn ends with a note after the caller's line, and stock mlx_lm.server then re-reads the whole prompt every turn.
-- **vLLM (NVIDIA):** `sh serve/vllm.sh <MODEL_WEIGHTS>` serves it as model `call` on port 8000, with vLLM 0.31.0, on one GPU (`TP=2` for two), with a 16384-token context. Then `MODEL_BASE_URL=http://<host>:8000/v1`, `MODEL_NAME=call`. Base model plus the LoRA adapter instead of merged weights: `ADAPTER=<id or folder> sh serve/vllm.sh google/gemma-4-31B-it`.
+- **vLLM (NVIDIA):** `sh serve/vllm.sh <MODEL_WEIGHTS>` serves it as model `call` on port 8000, with vLLM 0.31.0, on one GPU (`TP=2` for two), with a 16384-token context. Then `MODEL_BASE_URL=http://<host>:8000/v1`, `MODEL_NAME=call`. Base model plus a LoRA adapter instead of merged weights: `ADAPTER=<id or folder> sh serve/vllm.sh google/gemma-4-31B-it`.
+- **llama.cpp (GGUF, any machine llama.cpp runs on):** start llama-server with a build from [Gemma-4-31b-Persona-Voice-GGUF](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF), then point `./up.sh` at it; it starts no model server of its own:
+
+  ```sh
+  llama-server --hf-repo ego-ai/Gemma-4-31b-Persona-Voice-GGUF --hf-file Gemma-4-31b-Persona-Voice-Q4_K_M.gguf \
+    --jinja --reasoning off -ngl 999 -fa on -c 16384 --alias call --host 127.0.0.1 --port 8090
+  MODEL_BASE_URL=http://127.0.0.1:8090/v1 MODEL_NAME=call ./up.sh
+  ```
+
+  `--jinja --reasoning off` uses the model's own chat template with thinking off. Measured on a Mac Studio M5 Ultra with llama.cpp b13132: Q4_K_M loaded in 7 s and a scripted 6-line call through `./up.sh` with local speech got 6 of 6 replies, 38-42 tokens/s.
 - **Anything else** that speaks the OpenAI chat API: point `MODEL_BASE_URL` at it. Set `MODEL_EXTRA_BODY={}` if it rejects unknown fields.
 
 ## MODEL_WEIGHTS
 
-The call model is Gemma 4 31B instruct with our call fine-tune merged in, Apache-2.0: [{{NAME}}]({{HF_URL}}).
+The call model is Gemma 4 31B instruct with our call fine-tune merged in, Apache-2.0: [Gemma-4-31b-Persona-Voice](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice).
 
 | `MODEL_WEIGHTS` | for | size |
 |---|---|---|
-| `{{ORG}}/{{NAME}}-mlx-4bit` | a Mac (MLX, the default; no convert step) | 17.3 GB |
-| `{{ORG}}/{{NAME}}-mlx-6bit` | a Mac, optional | 24.9 GB |
-| `{{ORG}}/{{NAME}}` | NVIDIA, merged BF16 (vLLM, FP8 at load), 48 GB+ | 62.5 GB |
-| `{{ORG}}/{{NAME}}-FP8` | NVIDIA, prebuilt FP8, a smaller download | 33.3 GB |
-| `{{ORG}}/{{NAME}}-W4A16` | NVIDIA 24 GB cards (vLLM) | 19.1 GB |
-| `{{ORG}}/{{NAME}}-GGUF` | llama.cpp, LM Studio, Ollama (`MODEL_BASE_URL` at your llama-server) | 16.7-32.6 GB |
+| `ego-ai/Gemma-4-31b-Persona-Voice-mlx-4bit` | a Mac (MLX, the default; no convert step) | 17.3 GB |
+| `ego-ai/Gemma-4-31b-Persona-Voice-mlx-6bit` | a Mac, optional | 24.9 GB |
+| `ego-ai/Gemma-4-31b-Persona-Voice` | NVIDIA, merged BF16 (vLLM, FP8 at load), 48 GB+ | 62.5 GB |
+| `ego-ai/Gemma-4-31b-Persona-Voice-W4A16` | NVIDIA 24 GB cards (vLLM) | 19.1 GB |
+| `ego-ai/Gemma-4-31b-Persona-Voice-GGUF` | llama.cpp, LM Studio, Ollama: not a `MODEL_WEIGHTS` value; serve it yourself and set `MODEL_BASE_URL` (see llama.cpp above) | 16.7-32.6 GB per file |
 
 The Mac builds, measured on an M5 Ultra (memory = the model server's footprint; the peak is from a test driver that keeps 16 long prompts cached, more than a call does):
 

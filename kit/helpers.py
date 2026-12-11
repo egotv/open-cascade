@@ -162,8 +162,8 @@ def platform(system, machine, nvidia):
 
 
 # The published builds ./up.sh picks from when MODEL_WEIGHTS is blank, with their download size in GB (README, MODEL_WEIGHTS)
-BUILDS = {"mlx-4bit": ("{{ORG}}/{{NAME}}-mlx-4bit", 17.3), "mlx-6bit": ("{{ORG}}/{{NAME}}-mlx-6bit", 24.9),
-          "merged": ("{{ORG}}/{{NAME}}", 62.5), "W4A16": ("{{ORG}}/{{NAME}}-W4A16", 19.1)}
+BUILDS = {"mlx-4bit": ("ego-ai/Gemma-4-31b-Persona-Voice-mlx-4bit", 17.3), "mlx-6bit": ("ego-ai/Gemma-4-31b-Persona-Voice-mlx-6bit", 24.9),
+          "merged": ("ego-ai/Gemma-4-31b-Persona-Voice", 62.5), "W4A16": ("ego-ai/Gemma-4-31b-Persona-Voice-W4A16", 19.1)}
 # download sizes of the local speech models in GB (serve/speech.sh): Parakeet; Breeze TTS 2 on a Mac (4-bit), on NVIDIA (bf16);
 # a Qwen3-TTS preset voice
 SPEECH_GB = {"stt": 0.67, "mlx": 3.0, "cuda": 7.7, "preset": 2.5}
@@ -234,9 +234,6 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
             weights = BUILDS[key][0]
             exports = {k: v for k, v in exports.items() if not env.get(k)}
             lines.append(f"model: {weights}. {why}. MODEL_WEIGHTS in .env picks another.")
-        if "{{" in weights:
-            return None, lines, {}, ("The published weights are not named yet in this copy ({{ORG}}/{{NAME}}). Set MODEL_WEIGHTS "
-                                     "in .env to a Hugging Face id or a local folder.")
         if not os.path.isdir(weights):
             get.append((weights, {w: gb for w, gb in BUILDS.values()}.get(weights)))
     if stt:

@@ -39,7 +39,7 @@ parts() {  # the parts with terms this setup uses
     "" | local) voice=$(get TTS_VOICE | tr A-Z a-z); [ -f "serve/voices/${voice:-mika}.wav" ] && echo breeze ;;
     *) echo hosted ;;
   esac
-  case "$(get MODEL_BASE_URL)" in "" | http://127.0.0.1:8000/v1 | http://127.0.0.1:8201/v1) echo model ;; *) echo hosted ;; esac
+  case "$(get MODEL_BASE_URL)" in "" | http://127.0.0.1[:/]* | http://localhost[:/]*) echo model ;; *) echo hosted ;; esac  # a server on this computer (llama-server too) runs the call model
   case "$(get LIVEKIT_URL)" in "" | ws://127.0.0.1* | ws://localhost*) ;; *) echo hosted ;; esac
 }
 line() {  # the notice line of one part, word for word as approved

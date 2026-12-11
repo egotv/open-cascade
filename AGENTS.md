@@ -13,7 +13,7 @@ only), use `TTS_VOICE=aiden` (Apache-2.0) or a hosted voice.
 ## The one command
 
 ```sh
-git clone <this repo> && cd open-cascade && ./up.sh
+git clone https://github.com/egotv/open-cascade && cd open-cascade && ./up.sh
 ```
 
 In a script or without a terminal: `ACCEPT_LICENCES=1 ./up.sh` (after the user said yes). Settings live in `.env`, made
@@ -55,7 +55,6 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 | printed | fix |
 |---|---|
 | `No terminal to answer in` | show the user the notice, then `ACCEPT_LICENCES=1 ./up.sh` |
-| `The published weights are not named yet` | set `MODEL_WEIGHTS` to the model's Hugging Face id or a local folder |
 | `too little for the model here` / `fits only with hosted speech` | follow the printed `.env` lines (hosted model or speech) |
 | `Not enough disk` | free the space it names, or use hosted parts |
 | `... needs DEEPGRAM_API_KEY` (or another key) | the user puts their own key in `.env` |
@@ -66,7 +65,7 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 ## Swapping parts
 
 - Model: `MODEL_WEIGHTS` (another build), or `MODEL_BASE_URL` + `MODEL_API_KEY` + `MODEL_NAME` (any OpenAI-compatible
-  `/v1`, e.g. llama.cpp with the GGUF build).
+  `/v1`, e.g. llama-server with the GGUF build on port 8090: README, Getting a model endpoint).
 - Speech to text: `STT_PROVIDER=deepgram` + `DEEPGRAM_API_KEY`, `openai` + `OPENAI_API_KEY`, or `openai-compatible` +
   `STT_BASE_URL`.
 - Voice: `TTS_VOICE=aiden` (or ryan, serena, ...: local, Apache-2.0); `TTS_PROVIDER=cartesia`, `elevenlabs`, `openai`

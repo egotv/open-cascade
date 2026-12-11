@@ -20,9 +20,10 @@ This repo's own code is Apache-2.0 (`LICENSE`). It installs, downloads or calls 
 | Component | Licence | Notes |
 |---|---|---|
 | Gemma 4 (`google/gemma-4-31B-it`) | Apache-2.0 | The base model |
-| The call model `{{ORG}}/{{NAME}}` (Gemma 4 31B with our call fine-tune merged in), its builds (MLX 4/6-bit, FP8, W4A16, GGUF) and the LoRA adapter | Apache-2.0 | Like the base model. The default voice's licence does not apply to the model |
+| The call model `ego-ai/Gemma-4-31b-Persona-Voice` (Gemma 4 31B with our call fine-tune merged in), and its builds (MLX 4/6-bit, W4A16, GGUF) | Apache-2.0 | Like the base model. The default voice's licence does not apply to the model |
 | vLLM | Apache-2.0 | `serve/vllm.sh` |
 | mlx-lm | MIT, Copyright (c) 2023 Apple Inc. | `serve/mlx/mlxserve.py` patches mlx_lm.server at run time |
+| llama.cpp (llama-server) | MIT | Only if you serve the GGUF build yourself |
 
 ## Local speech (downloaded on first start by `serve/speech.sh`)
 

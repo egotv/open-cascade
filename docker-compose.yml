@@ -32,10 +32,12 @@ services:
     env_file: .env
     environment:
       LIVEKIT_PUBLIC_URL: ${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}
+      TTS_BASE_URL: ${TTS_BASE_URL:-http://speech:8301}  # the page's Hear and Describe ask the speech server
       WEB_HOST: 0.0.0.0
       WEB_PORT: "8080"
     # published on this computer only: /token hands out room tokens and /voices saves clips for anyone who can reach it
     ports: ["127.0.0.1:8080:8080"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     volumes: ["./serve/voices:/app/serve/voices"]  # voices made on the page, shared with the speech server
   # local speech to text and voice on the GPU (serve/speech.sh cuda); its packages and models are kept in the cache volume
   speech:
