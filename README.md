@@ -1,34 +1,54 @@
 # open-cascade
 
-**Open-source speech to speech, fully local, alternative to GPT-Live.**
+**Open-source humanlike speech-to-speech, fully local alternative to GPT-Live (beat it 17 to 9 in blind calls)**
 
-LiveKit for the room, NVIDIA Parakeet for speech to text, our [Gemma 4 31B fine-tune](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) for replies, and Breeze TTS 2 for voice. Every part runs fully local on your own Mac or GPU. You can swap any piece in `.env` including `TTS_PROVIDER=cartesia`, Deepgram STT, LiveKit Cloud, or any `/v1/chat/completions` model.
+LiveKit for the room, NVIDIA Parakeet for speech to text, our [Gemma 4 31B fine-tune](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) for replies, and Breeze TTS 2 for voice. Every part runs fully local on your own Mac or GPU, or swaps in `.env` for `TTS_PROVIDER=cartesia`, Deepgram STT, LiveKit Cloud, or any `/v1/chat/completions` model.
 
-[![Try it in your browser](https://img.shields.io/badge/-Try%20it%20in%20your%20browser-10B981?style=for-the-badge)](https://47-131-235-61.sslip.io/) [![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) [![Download GGUF](https://img.shields.io/badge/-Download%20GGUF-475569?style=for-the-badge)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
+In blind human phone calls against OpenAI GPT-Live, 31 paid callers picked `open-cascade + Cartesia voice` nearly 2 to 1 overall and rated it **4.00 out of 5** on sounding like a real person.
 
-Calls on the try page are recorded and kept by Ego (audio, words and timing). [Connect your own client](https://47-131-235-61.sslip.io/#connect).
+[![Try it in your browser](https://img.shields.io/badge/-Try%20it%20in%20your%20browser-10B981?style=for-the-badge)](https://oc.egoai.com/) [![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) [![Download GGUF](https://img.shields.io/badge/-Download%20GGUF-475569?style=for-the-badge)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
+
+Calls on the try page are recorded and kept by Ego (audio, words and timing). [Connect your own client](https://oc.egoai.com/#connect).
 
 [![One real 82-second call (watch)](docs/call.jpg)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice/blob/main/video/one-call.mp4)
 
 One real call with our hosted build, in one of our character voices.
 
-| Blind human calls (n = 21) | Open cascade (hosted) | GPT-Live |
+## Results
+
+**Overall preference: callers picked open-cascade nearly 2 to 1 over GPT-Live (17 vs 9).**
+
+| Blind human calls | open-cascade (hosted) | GPT-Live | About the same |
+|---|---:|---:|---:|
+| **31 callers** | **17** | 9 | 5 |
+
+**Ratings out of 5: open-cascade beat GPT-Live on sounding like a real person (4.00 vs 3.68) and on voice (3.84 vs 3.58).**
+
+| Score (1-5, 31 callers) | open-cascade (hosted) | GPT-Live |
 |---|---:|---:|
-| **Preferred overall** | **12** | 6 |
-| **Sounds like a real person (1-5)** | **3.81** | 3.62 |
-| **Voice (1-5)** | **3.86** | 3.48 |
-| **Replies (1-5)** | **3.86** | 3.81 |
+| **Sounds like a real person** | **4.00** | 3.68 |
+| **Voice** | **3.84** | 3.58 |
+| **Replies** | 3.77 | **3.90** |
 
-21 paid callers on Prolific, blind, random order, same character prompt (3 said about the same). Open cascade ran base Gemma 4 31B + Deepgram STT + Cartesia voice "Cathy" on `sonic-3.6` vs OpenAI `gpt-live-1`, voice "gleam".
+Each caller scored each call from 1 (worst) to 5 (best); the table shows the average over the 31 callers. **Sounds like a real person:** how much the AI on the call came across as a real person. **Voice:** how good the voice itself sounded. **Replies:** how good the AI's answers were, meaning what it said.
 
-> "The laughter and all just really would've sold me if i didn't know either was an ai beforehand..."
+31 paid callers on Prolific, two blind calls of up to 5 minutes each, random order, same character prompt. `open-cascade + Cartesia voice` (Deepgram STT + Cartesia voice "Cathy" on `sonic-3.6`) vs OpenAI GPT-Live (`gpt-live-1`, voice "gleam").
 
-The voice is what people hear. With a Cartesia voice our open stack was picked 2 to 1 over GPT-Live. `open-cascade` switches to Cartesia with one line in `.env` (`TTS_PROVIDER=cartesia`).
+**Why callers picked open-cascade:**
+- **The voice sounded like a real person (8):** "Her voice actually sounded like a real person"; "its tempo when speaking was always on point".
+- **The conversation felt natural (6):** "the flow of the convo and just the overall sound"; "it really felt like talking to someone that I know".
+- **The laugh (3):** "The laughter and all just really would've sold me".
+
+> "I was eerily scary how lifelike and human the AI sounded and behaved. I am completely blownn out of my mind."
+
+The voice is what people hear. With a Cartesia voice, real callers picked our open stack nearly 2 to 1 over GPT-Live (17 to 9). `open-cascade` switches to Cartesia with one line in `.env` (`TTS_PROVIDER=cartesia`).
+
+**Fine-tune, speed, and footprint: 72% AI judge win rate over GPT-Live at matching reply speed.**
 
 | Metric | Value |
 |---|---|
-| AI judge: fine-tune vs GPT-Live | 72% (77 replies, 10 calls) |
-| AI judge: fine-tune vs base Gemma 4 31B | 68% (193 replies, 21 scripted calls) |
+| AI judge: fine-tune vs GPT-Live | **72%** (77 replies, 10 calls; **82%** vs 32% passing as a real turn) |
+| AI judge: fine-tune vs base Gemma 4 31B | **68%** (193 replies, 21 scripted calls) |
 | Median reply time (A100) | 1.83 s |
 | Median reply time (Mac Studio local) | 2.02 s |
 | Median reply time (GPT-Live) | 1.79 s |
