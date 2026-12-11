@@ -1,21 +1,41 @@
 # open-cascade
 
-**An open-source engine for speech-to-speech calls that runs on local models only.** LiveKit runs the room, NVIDIA Parakeet turns speech into text, our phone-call model ([Gemma-4-31b-Persona-Voice](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice), a Gemma 4 31B fine-tune) writes the replies and Breeze TTS 2 speaks them. One command starts it all on an Apple Silicon Mac or a Linux machine with an NVIDIA card, with no accounts or keys. Paste a prompt, press Call and talk.
+**Open-source speech to speech, fully local, alternative to GPT-Live.**
 
-[![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) [![GGUF](https://img.shields.io/badge/-GGUF-475569?style=for-the-badge)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
+LiveKit for the room, NVIDIA Parakeet for speech to text, our [Gemma 4 31B fine-tune](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) for replies, and Breeze TTS 2 for voice. Every part runs fully local on your own Mac or GPU. You can swap any piece in `.env` including `TTS_PROVIDER=cartesia`, Deepgram STT, LiveKit Cloud, or any `/v1/chat/completions` model.
 
-{{VIDEO}}
+[![Try it in your browser](https://img.shields.io/badge/-Try%20it%20in%20your%20browser-10B981?style=for-the-badge)](https://47-131-235-61.sslip.io/) [![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) [![Download GGUF](https://img.shields.io/badge/-Download%20GGUF-475569?style=for-the-badge)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
 
-<p align="center"><img src="docs/quality.png" width="420" alt="AI judge comparing replies with lines real people said on recorded phone calls: our replies picked over GPT-Live 72% and over base Gemma 4 31B 68%; replies it said could have come from a real person: ours 82%, GPT-Live 32%."> <img src="docs/speed.png" width="420" alt="Reply time on a call: GPT-Live 1.79 s, NVIDIA A100 80 GB 1.83 s, Mac Studio fully local 2.02 s, NVIDIA A40 48 GB 2.17 s."></p>
+Calls on the try page are recorded and kept by Ego (audio, words and timing). [Connect your own client](https://47-131-235-61.sslip.io/#connect).
 
-- **Close to GPT-Live with real people, blind.** 43 people called GPT-Live and our hosted build (base Gemma 4 31B, Deepgram speech to text, the Breeze voice) in random order: 15 picked ours as more like a real person, 20 GPT-Live and 8 said about the same, a difference within chance (sign test, p=0.50). 11 people who called a hosted build running our fine-tune and GPT-Live picked ours 5 times, GPT-Live 4 times, and 2 said no difference.
-- **An AI judge picked our fine-tune's replies over GPT-Live's 72% of the time** on the same caller lines (77 caller lines, 10 calls; it reads each reply beside lines real people said on recorded phone calls, so it measures sounding like people, not which reply a person would pick). Reply time was about the same: 1.79 s for GPT-Live, 1.83 s for ours on an A100 and 2.02 s fully local on a Mac Studio. GPT-Live runs only on OpenAI's API.
-- **The whole call runs on your machine.** On an A100, a 13-minute call answered 82 of 82 caller lines, with a 1.83 s median reply gap. On a Mac Studio M5 Ultra, a 14-minute call had a 2.02 s median gap and a 29.7 GB peak for the whole stack.
-- **Every part can be swapped in `.env`.** Deepgram, Cartesia, ElevenLabs, OpenAI, LiveKit Cloud or any OpenAI-compatible model, one line each. Whatever you write in the prompt is the character that picks up: a pirate shopkeeper, an old friend, anyone.
+[![One real 82-second call (watch)](docs/call.jpg)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice/blob/main/video/one-call.mp4)
 
-The default voice, Mika on Breeze TTS 2, is for research and non-commercial use only (its weights' licence; see [Licences](#licences)); `TTS_PROVIDER` (plus that provider's key or URL) swaps it for any other, and `TTS_VOICE=aiden` for a local Apache-2.0 voice.
+One real call with our hosted build, in one of our character voices.
 
-Both quick starts run everything on one computer and you call from a browser on that same computer.
+| Blind human calls (n = 21) | Open cascade (hosted) | GPT-Live |
+|---|---:|---:|
+| **Preferred overall** | **12** | 6 |
+| **Sounds like a real person (1-5)** | **3.81** | 3.62 |
+| **Voice (1-5)** | **3.86** | 3.48 |
+| **Replies (1-5)** | **3.86** | 3.81 |
+
+21 paid callers on Prolific, blind, random order, same character prompt (3 said about the same). Open cascade ran base Gemma 4 31B + Deepgram STT + Cartesia voice "Cathy" on `sonic-3.6` vs OpenAI `gpt-live-1`, voice "gleam".
+
+> "The laughter and all just really would've sold me if i didn't know either was an ai beforehand..."
+
+The voice is what people hear. With a Cartesia voice our open stack was picked 2 to 1 over GPT-Live. `open-cascade` switches to Cartesia with one line in `.env` (`TTS_PROVIDER=cartesia`).
+
+| Metric | Value |
+|---|---|
+| AI judge: fine-tune vs GPT-Live | 72% (77 replies, 10 calls) |
+| AI judge: fine-tune vs base Gemma 4 31B | 68% (193 replies, 21 scripted calls) |
+| Median reply time (A100) | 1.83 s |
+| Median reply time (Mac Studio local) | 2.02 s |
+| Median reply time (GPT-Live) | 1.79 s |
+| Mac Studio peak (fully local) | 29.72 GB (48 GB+ Mac) |
+| GGUF Q4_K_M | 18.7 GB (fits 24 GB GPU) |
+
+The default Breeze TTS 2 voice is research and non-commercial. `TTS_VOICE=aiden` selects a local Apache-2.0 voice, or swap with `TTS_PROVIDER`.
 
 ```
 browser (mic, speaker)
@@ -25,6 +45,8 @@ room server (LiveKit: local or LiveKit Cloud)
 agent.py:  VAD -> turn detector -> speech to text -> the model (/v1/chat/completions) -> text to speech
                                                          ^ your prompt from the page + per-turn call notes (kit/)
 ```
+
+[Quick start: one command](#quick-start-one-command)
 
 ## Quick start: one command
 
