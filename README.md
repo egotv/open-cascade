@@ -2,11 +2,11 @@
 
 **Open-source humanlike speech-to-speech, fully local alternative to GPT-Live (beat it 17 to 9 in blind calls)**
 
-LiveKit for the room, NVIDIA Parakeet for speech to text, our [Gemma 4 31B fine-tune](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) for replies, and Breeze TTS 2 for voice. Every part runs fully local on your own Mac or GPU, or swaps in `.env` for `TTS_PROVIDER=cartesia`, Deepgram STT, LiveKit Cloud, or any `/v1/chat/completions` model.
+LiveKit for the room, NVIDIA Parakeet for speech to text, our [Gemma 4 31B fine-tune](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) for replies, and Breeze TTS 2 for voice. Every part runs fully local on your own Mac or GPU, or swaps in `.env` for `TTS_PROVIDER=cartesia`, Deepgram STT, LiveKit Cloud, or any `/v1/chat/completions` model.
 
 In blind human phone calls against OpenAI GPT-Live, 31 paid callers picked `open-cascade + Cartesia voice` nearly 2 to 1 overall and rated it **4.00 out of 5** on sounding like a real person.
 
-[![Try it in your browser](https://img.shields.io/badge/-Try%20it%20in%20your%20browser-10B981?style=for-the-badge)](https://oc.egoai.com/) [![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice) [![Download GGUF](https://img.shields.io/badge/-Download%20GGUF-475569?style=for-the-badge)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
+[![Try it in your browser](https://img.shields.io/badge/-Try%20it%20in%20your%20browser-10B981?style=for-the-badge)](https://oc.egoai.com/) [![Model on Hugging Face](https://img.shields.io/badge/-Model%20on%20Hugging%20Face-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Download GGUF](https://img.shields.io/badge/-Download%20GGUF-475569?style=for-the-badge)](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF) [![Licence Apache-2.0](https://img.shields.io/badge/-Apache--2.0-334155?style=for-the-badge)](LICENSE)
 
 Calls on the try page are recorded and kept by Ego (audio, words and timing). [Connect your own client](https://oc.egoai.com/#connect).
 
@@ -207,7 +207,7 @@ Both scripts take `MODEL_WEIGHTS`: a Hugging Face id (downloaded on first start 
 
 ## MODEL_WEIGHTS
 
-The call model is Gemma 4 31B instruct with our call fine-tune merged in, Apache-2.0: [Gemma-4-31b-Persona-Voice](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice).
+The call model is Gemma 4 31B instruct with our call fine-tune merged in, Apache-2.0: [Gemma-4-31b-Persona-Voice](https://huggingface.co/ego-ai/Gemma-4-31b-Persona-Voice-GGUF).
 
 | `MODEL_WEIGHTS` | for | size |
 |---|---|---|
