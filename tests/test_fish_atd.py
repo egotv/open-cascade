@@ -774,3 +774,104 @@ def test_third_party_md_documents_opt_in_fish_atd_facl():
     assert "FACL v1.1" in text
     assert "Fish Audio Community License Agreement, Version 1.1" in text
     assert "Built with Fish Audio" in text
+
+
+def test_lk_transcription_publishes_caller_and_agent_and_barge_in_truncation():
+    """Finalized caller transcripts and agent spoken text (truncated to heard_prefix on barge-in) stream on lk.transcription;
+    rooms lacking stream_text no-op safely."""
+    from kit.atd_loop import TOPIC_TRANSCRIPTION, publish_transcription
+
+    class FakeWriter:
+        def __init__(self, record: dict) -> None:
+            self.record = record
+            self.closed = False
+
+        async def write(self, text: str) -> None:
+            self.record["text"] += text
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    class FakeParticipant:
+        identity = "agent-1"
+
+        def __init__(self) -> None:
+            self.streams: list[dict] = []
+
+        async def stream_text(self, *, topic="", attributes=None, sender_identity=None):
+            rec = {"topic": topic, "attributes": dict(attributes or {}), "sender_identity": sender_identity, "text": ""}
+            self.streams.append(rec)
+            return FakeWriter(rec)
+
+    async def run():
+        # Guard check: room or local_participant without stream_text / send_text safely returns False
+        assert not await publish_transcription(None, "hi", segment_id="s1")
+        assert not await publish_transcription(types.SimpleNamespace(local_participant=object()), "hi", segment_id="s1")
+
+        lp = FakeParticipant()
+        room = types.SimpleNamespace(local_participant=lp)
+        server = MockAtdServer()
+        await server.start()
+        try:
+            async with aiohttp.ClientSession() as http:
+                client = await FishAtdClient.open(http, server.url)
+                stt = FakeSTT(["tell me a story", "stop right there"])
+                llm_engine = FakeLLM([
+                    ["First sentence completely heard. ", "Second sentence gets interrupted."],
+                    ["Sure, all yours."],
+                ])
+                tts = FakeTTS(frame_ms=200, n_frames=5)  # 1.0 s per sentence
+                sink = FakeAudioSink(hold_playout=True)
+                now = [50.0]
+                cfg = _base_atd_cfg(server.url)
+                session = AtdDuplexSession(
+                    detector=client,
+                    stt=stt,
+                    llm_engine=llm_engine,
+                    tts=tts,
+                    sink=sink,
+                    cfg=cfg,
+                    prompt="You are Mika.",
+                    room=room,
+                    caller_identity="caller-123",
+                    clock=lambda: now[0],
+                )
+                stop = asyncio.Event()
+                loop_task = asyncio.create_task(session.run(stop_event=stop))
+
+                # Turn 1: caller speaks -> agent starts both sentences -> caller barges in at +1.0 s
+                await session.push_caller_pcm(_pcm_ms(640))
+                await server.emit_tick(k=0, end_ms=320, token="taken", events=[{"type": "turn_start", "start_ms": 0, "how": "taken"}])
+                await server.emit_tick(k=1, end_ms=640, token="turn_end", events=[{"type": "turn_end", "trigger": "model"}])
+                await _wait_until(lambda: len(sink.frames) == 10)
+
+                now[0] = 51.0
+                await session.push_caller_pcm(_pcm_ms(320))
+                await server.emit_tick(k=2, end_ms=960, token="taken", events=[{"type": "turn_taken", "start_ms": 640}])
+                await _wait_until(lambda: session.active is None and sink.clears == 1)
+
+                # Turn 2: uninterrupted completion
+                sink._hold_playout = False
+                sink.release_playout.set()
+                await server.emit_tick(k=3, end_ms=1280, token="turn_end", events=[{"type": "turn_end", "trigger": "model"}])
+                await _wait_until(lambda: len(session.history) == 5 and session.active is None)
+
+                stop.set()
+                await loop_task
+                return lp.streams
+        finally:
+            await server.stop()
+
+    streams = asyncio.run(run())
+    assert all(s["topic"] == TOPIC_TRANSCRIPTION for s in streams)
+
+    caller_finals = [s for s in streams if s["sender_identity"] == "caller-123" and s["attributes"]["lk.transcription_final"] == "true"]
+    assert [s["text"] for s in caller_finals] == ["tell me a story", "stop right there"]
+
+    agent_finals = [s for s in streams if s["sender_identity"] == "agent-1" and s["attributes"]["lk.transcription_final"] == "true"]
+    # Turn 1 final reflects truncated heard_prefix; Turn 2 final reflects full spoken line
+    assert [s["text"] for s in agent_finals] == ["First sentence completely heard.", "Sure, all yours."]
+    # Turn 1 interim and truncated final share the same lk.segment_id so web/index.html replaces the caption in-place
+    turn1_seg = agent_finals[0]["attributes"]["lk.segment_id"]
+    turn1_interims = [s for s in streams if s["attributes"]["lk.segment_id"] == turn1_seg and s["attributes"]["lk.transcription_final"] == "false"]
+    assert len(turn1_interims) >= 1

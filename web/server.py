@@ -1,5 +1,6 @@
 """The call page, its token and the voice maker. Run: uv run web/server.py (this computer only: WEB_HOST=127.0.0.1).
   GET  /                       index.html (and ego.svg)
+  GET  /config                 {"fish_atd": bool}: whether optional Fish ATD turn-taking is enabled.
   POST /token {"prompt", "voice"} -> {"url", "token"} for a new room. The prompt rides in the token as the caller's
                                metadata, the voice as its attribute "voice"; the agent joins every new room by itself
                                (automatic dispatch) and reads both. This server and the agent log only the prompt's length.
@@ -33,6 +34,11 @@ SAMPLE_LINE = "Hi, it's me. This is how I sound on a call. Not bad, right?"
 # what a voice made from a description says in its clip (its <name>.txt): about ten seconds, like mika.txt
 DESIGN_LINE = ("Oh, hey, it's good to hear from you. I was just making some tea, actually. So tell me, how has your day "
                "been so far? Did anything good happen?")
+
+
+def fish_atd_enabled():
+    """True when TURN_DETECTOR=fish-atd is active (triggers required FACL v1.1 UI attribution)."""
+    return (os.environ.get("TURN_DETECTOR") or "").strip() == "fish-atd"
 
 
 def voice_setup():
@@ -96,6 +102,8 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html", "/ego.svg"):
             return super().do_GET()
+        if self.path == "/config":
+            return self.reply(200, {"fish_atd": fish_atd_enabled()})
         if self.path == "/voices":
             default, maker = voice_setup()
             return self.reply(200, {"voices": voices(), "default": default, "maker": maker})
@@ -116,6 +124,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.reply(200, {"deleted": m[1]})
 
     def do_POST(self):
+        if self.path == "/config":
+            return self.reply(200, {"fish_atd": fish_atd_enabled()})
         if self.path == "/voices":
             return self.make_voice()
         if self.path != "/token":

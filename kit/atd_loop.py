@@ -20,6 +20,7 @@ import asyncio
 import contextlib
 import logging
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
@@ -37,6 +38,45 @@ from kit.fish_atd import (
 from kit.helpers import GIVE_UP, HELLO, QUIET, turn_note
 
 log = logging.getLogger("open-cascade.fish-atd")
+TOPIC_TRANSCRIPTION = "lk.transcription"
+
+
+async def publish_transcription(
+    room: Any,
+    text: str,
+    *,
+    segment_id: str,
+    sender_identity: str | None = None,
+    final: bool = True,
+    logger: logging.Logger = log,
+) -> bool:
+    """Publish a LiveKit ``lk.transcription`` text stream; safely no-ops if ``room`` lacks streaming."""
+    if not text or room is None:
+        return False
+    lp = getattr(room, "local_participant", None)
+    if lp is None:
+        return False
+    attrs = {
+        "lk.segment_id": segment_id,
+        "lk.transcription_final": "true" if final else "false",
+    }
+    try:
+        stream_text = getattr(lp, "stream_text", None)
+        if callable(stream_text):
+            kwargs: dict[str, Any] = {"topic": TOPIC_TRANSCRIPTION, "attributes": attrs}
+            if sender_identity is not None:
+                kwargs["sender_identity"] = sender_identity
+            writer = await stream_text(**kwargs)
+            await writer.write(text)
+            await writer.aclose()
+            return True
+        send_text = getattr(lp, "send_text", None)
+        if callable(send_text):
+            await send_text(text, topic=TOPIC_TRANSCRIPTION, attributes=attrs)
+            return True
+    except Exception:  # noqa: BLE001 - caption errors must never break audio playout
+        logger.debug("failed to publish lk.transcription segment %s", segment_id, exc_info=True)
+    return False
 
 
 class AudioSink(Protocol):
@@ -136,6 +176,9 @@ class _ReplyAttempt:
     committed: asyncio.Event = field(default_factory=asyncio.Event)
     transcript: str = ""
     stt_done: bool = False
+    user_segment_id: str = field(default_factory=lambda: f"user-{uuid.uuid4().hex[:12]}")
+    agent_segment_id: str = field(default_factory=lambda: f"agent-{uuid.uuid4().hex[:12]}")
+    user_transcript_sent: bool = False
     user_recorded: bool = False
     assistant_recorded: bool = False
     full_text: str = ""
@@ -176,6 +219,8 @@ class AtdDuplexSession:
         cfg: dict[str, Any],
         prompt: str,
         room_name: str = "room",
+        room: Any = None,
+        caller_identity: str | None = None,
         on_hang_up: Callable[[], Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
         logger: logging.Logger = log,
@@ -187,6 +232,8 @@ class AtdDuplexSession:
         self.sink = sink
         self.cfg = cfg
         self.room_name = room_name
+        self.room = room
+        self.caller_identity = caller_identity
         self.on_hang_up = on_hang_up
         self._clock = clock
         self._log = logger
@@ -408,11 +455,28 @@ class AtdDuplexSession:
         attempt, self.active = self.active, None
         now = self._clock()
         self.sink.clear()
+        heard = ""
         if attempt is not None:
-            self._record_turn_history(attempt, interrupted_at=now)
+            heard = self._record_turn_history(attempt, interrupted_at=now)
             await self._cancel_attempt(attempt)
+            if attempt.transcript and not attempt.user_transcript_sent:
+                attempt.user_transcript_sent = True
+                await self._publish_transcript(attempt.transcript, attempt.user_segment_id, is_caller=True, final=True)
+            if heard:
+                await self._publish_transcript(heard, attempt.agent_segment_id, is_caller=False, final=True)
             self._log.debug("interrupted active reply (%s)", reason)
         await self._sync_playing()
+
+    async def _publish_transcript(self, text: str, segment_id: str, *, is_caller: bool, final: bool = True) -> None:
+        sender = self.caller_identity if is_caller else getattr(getattr(self.room, "local_participant", None), "identity", None)
+        await publish_transcription(
+            self.room,
+            text,
+            segment_id=segment_id,
+            sender_identity=sender,
+            final=final,
+            logger=self._log,
+        )
 
     async def _cancel_attempt(self, attempt: _ReplyAttempt) -> None:
         tasks = [t for t in (attempt.task, *attempt.side_tasks) if t is not None and not t.done()]
@@ -421,12 +485,12 @@ class AtdDuplexSession:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    def _record_turn_history(self, attempt: _ReplyAttempt, *, interrupted_at: float | None = None) -> None:
+    def _record_turn_history(self, attempt: _ReplyAttempt, *, interrupted_at: float | None = None) -> str:
         if attempt.transcript and not attempt.user_recorded:
             self.history.append({"role": "user", "content": attempt.transcript})
             attempt.user_recorded = True
         if attempt.assistant_recorded:
-            return
+            return ""
         if interrupted_at is not None:
             said = heard_prefix(attempt.spoken, interrupted_at)
         else:
@@ -434,6 +498,7 @@ class AtdDuplexSession:
         if said:
             self.history.append({"role": "assistant", "content": said})
             attempt.assistant_recorded = True
+        return said
 
     def _build_chat_ctx(self, attempt: _ReplyAttempt) -> llm.ChatContext:
         ctx = llm.ChatContext()
@@ -515,6 +580,9 @@ class AtdDuplexSession:
             await attempt.committed.wait()
             if self.active is not attempt:
                 return
+            if attempt.transcript and not attempt.user_transcript_sent:
+                attempt.user_transcript_sent = True
+                await self._publish_transcript(attempt.transcript, attempt.user_segment_id, is_caller=True, final=True)
 
             play_cursor = self._clock()
             while (item := await clip_queue.get()) is not None:
@@ -536,6 +604,8 @@ class AtdDuplexSession:
                     if first_frame:
                         attempt.spoken.append(seg)
                         first_frame = False
+                        spoken_so_far = " ".join(s.text for s in attempt.spoken).strip()
+                        await self._publish_transcript(spoken_so_far, attempt.agent_segment_id, is_caller=False, final=False)
                     await self.sink.push_frame(frame)
                     seg_dur += frame.samples_per_channel / max(frame.sample_rate, 1)
                     seg.duration_s = seg_dur
@@ -548,7 +618,9 @@ class AtdDuplexSession:
             await self.sink.wait_for_playout()
             if self.active is not attempt:
                 return
-            self._record_turn_history(attempt)
+            final_text = self._record_turn_history(attempt)
+            if final_text:
+                await self._publish_transcript(final_text, attempt.agent_segment_id, is_caller=False, final=True)
             self._last_activity_t = self._clock()
             if (attempt.has_end_call or attempt.is_give_up) and self.active is attempt and self.on_hang_up:
                 res = self.on_hang_up()
@@ -628,6 +700,8 @@ async def run_atd_call(
             cfg=cfg,
             prompt=prompt,
             room_name=ctx.room.name,
+            room=ctx.room,
+            caller_identity=getattr(caller, "identity", None),
             on_hang_up=lambda: loop.call_later(1.0, ctx.delete_room),
             logger=logger,
         )
