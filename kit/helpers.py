@@ -115,16 +115,26 @@ DEFAULTS = {
     "STT_PROVIDER": "local", "STT_MODEL": "", "STT_BASE_URL": "", "STT_API_KEY": "",
     "TTS_PROVIDER": "local", "TTS_MODEL": "", "TTS_VOICE": "", "TTS_BASE_URL": "", "TTS_API_KEY": "",
     "TTS_FORM": "json", "TTS_SAMPLE_RATE": "24000",
+    "TURN_DETECTOR": "v1-mini", "FISH_ATD_URL": "", "FISH_ATD_PREEMPTIVE_TTS": "1",
+    "FISH_ATD_STRIP_TAGS": "1", "FISH_ATD_ALLOW_TAGS": "",
     "PROMPT_FILE": "", "SPEECH_SECTION": "0", "SIZE_NOTE": "1", "HELLO_NOTE": "1", "GOODBYE_NOTE": "1",
     "SILENCE_NUDGE_S": "8",
 }
 CHOICES = {"STT_PROVIDER": ("local", "deepgram", "openai", "openai-compatible"),
-           "TTS_PROVIDER": ("local", "cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form")}
+           "TTS_PROVIDER": ("local", "cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form"),
+           "TURN_DETECTOR": ("v1-mini", "fish-atd")}
 # serve/speech.py, which ./up.sh starts for STT_PROVIDER=local or TTS_PROVIDER=local (a blank *_BASE_URL means these)
 LOCAL_URL = {"STT": "http://127.0.0.1:8301/v1", "TTS": "http://127.0.0.1:8301"}
 KEYS = {"deepgram": "DEEPGRAM_API_KEY", "openai": "OPENAI_API_KEY", "cartesia": "CARTESIA_API_KEY",
         "elevenlabs": "ELEVEN_API_KEY"}
-FLAGS = ("SPEECH_SECTION", "SIZE_NOTE", "HELLO_NOTE", "GOODBYE_NOTE")
+FLAGS = ("SPEECH_SECTION", "SIZE_NOTE", "HELLO_NOTE", "GOODBYE_NOTE", "FISH_ATD_PREEMPTIVE_TTS", "FISH_ATD_STRIP_TAGS")
+
+
+def licence_accepted(env, part):
+    """True when ACCEPT_LICENCES in ``env`` includes ``1`` or ``part`` (comma-separated, matching up.sh)."""
+    raw = (env.get("ACCEPT_LICENCES") or "").strip()
+    accepted = {p.strip().lower() for p in raw.split(",") if p.strip()}
+    return "1" in accepted or part.lower() in accepted
 
 
 def config(env):
@@ -141,8 +151,20 @@ def config(env):
         key = KEYS.get(cfg[f"{k}_PROVIDER"])
         if key and not (env.get(key) or "").strip():
             raise ValueError(f"{k}_PROVIDER={cfg[f'{k}_PROVIDER']} needs {key} (set it in .env)")
+    if cfg["TURN_DETECTOR"] == "fish-atd":
+        url = cfg["FISH_ATD_URL"]
+        if not url:
+            raise ValueError("TURN_DETECTOR=fish-atd needs FISH_ATD_URL (e.g. ws://127.0.0.1:9300/v1/atd/session)")
+        if not url.startswith(("ws://", "wss://")):
+            raise ValueError(f"FISH_ATD_URL={url!r}: expected a ws:// or wss:// URL")
+        if not licence_accepted(env, "fish-atd"):
+            raise ValueError(
+                "TURN_DETECTOR=fish-atd uses Fish Audio Realtime1-Mini-ATD (FACL v1.1, see THIRD-PARTY.md): "
+                "set ACCEPT_LICENCES=fish-atd (or 1) after reading the terms"
+            )
     for k in FLAGS:
         cfg[k] = cfg[k] == "1"
+    cfg["FISH_ATD_ALLOW_TAGS"] = frozenset(t.strip().lower() for t in cfg["FISH_ATD_ALLOW_TAGS"].split(",") if t.strip())
     cfg["MODEL_TEMPERATURE"] = float(cfg["MODEL_TEMPERATURE"])
     try:
         cfg["MODEL_EXTRA_BODY"] = json.loads(cfg["MODEL_EXTRA_BODY"])

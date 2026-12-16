@@ -81,6 +81,25 @@ def test_the_page_and_its_logo_load_with_nothing_else_running(site):
     assert call(port, "GET", "/server.py")[0] == 404
 
 
+def test_config_exposes_fish_atd_flag_and_page_hides_attribution_by_default(site, monkeypatch):
+    port, _ = site
+    monkeypatch.delenv("TURN_DETECTOR", raising=False)
+    status, body = call(port, "GET", "/config")
+    assert status == 200 and json.loads(body) == {"fish_atd": False}
+
+    monkeypatch.setenv("TURN_DETECTOR", "v1-mini")
+    status, body = call(port, "GET", "/config")
+    assert status == 200 and json.loads(body) == {"fish_atd": False}
+
+    monkeypatch.setenv("TURN_DETECTOR", "fish-atd")
+    status, body = call(port, "GET", "/config")
+    assert status == 200 and json.loads(body) == {"fish_atd": True}
+
+    page = call(port, "GET", "/")[1].decode()
+    assert 'id="fish-attribution"' in page and "hidden>Built with Fish Audio</footer>" in page
+    assert 'fetch("/config")' in page
+
+
 def test_make_a_voice_from_a_clip_then_call_with_it(site, tmp_path):
     port, asked = site
     assert json.loads(call(port, "GET", "/voices")[1]) == {"voices": ["mika"], "default": "mika", "maker": True}

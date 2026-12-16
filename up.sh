@@ -33,7 +33,10 @@ get() {  # get KEY: its value from the environment, else from .env (python-doten
   echo "$v"
 }
 parts() {  # the parts with terms this setup uses
-  echo turn-detector
+  case "$(get TURN_DETECTOR)" in
+    fish-atd) echo fish-atd ;;
+    *) echo turn-detector ;;
+  esac
   case "$(get STT_PROVIDER)" in "" | local) echo parakeet ;; *) echo hosted ;; esac
   case "$(get TTS_PROVIDER)" in
     "" | local) voice=$(get TTS_VOICE | tr A-Z a-z); [ -f "serve/voices/${voice:-mika}.wav" ] && echo breeze ;;
@@ -55,6 +58,14 @@ L
   with the LiveKit Agents framework. You cannot use the LiveKit models on a standalone basis or with any other
   frameworks." Nor may its outputs be used to improve other models.
 L
+    fish-atd) cat <<'L' ;;
+- Optional turn detector, Fish Audio Realtime1-Mini-ATD (fishaudio/realtime1-mini-atd, reached via FISH_ATD_URL):
+  Fish Audio Community License Agreement, Version 1.1 (FACL v1.1): free for research, non-commercial use, and
+  commercial use below USD 500,000 annual revenue; no Hosted Service and no training other models on its outputs;
+  commercial use at or above the threshold needs a separate written licence from Fish Audio (https://fish.audio,
+  business@fish.audio). Notice: "These Fish Audio Materials are licensed under the Fish Audio Community License,
+  Version 1.1. Copyright © 39 AI, INC. All Rights Reserved."
+L
     parakeet) echo "- Speech to text, NVIDIA Parakeet TDT 0.6B v3: CC-BY-4.0. Give credit to NVIDIA when you share it." ;;
     model) echo "- The call model (a Gemma 4 31B fine-tune), LiveKit, MLX or vLLM and the rest: Apache-2.0, MIT or BSD." ;;
     hosted) echo "- A hosted service you turn on in .env: that provider's terms." ;;
@@ -67,7 +78,7 @@ if [ -n "$new" ]; then
   echo "Licences. This repo's code is Apache-2.0. It downloads and runs parts that have their own licences (all of them in"
   echo "THIRD-PARTY.md). You accept a part's terms when you use that part:"
   echo
-  for p in breeze turn-detector parakeet model hosted; do echo "$new" | grep -qx "$p" && line "$p"; done
+  for p in breeze turn-detector fish-atd parakeet model hosted; do echo "$new" | grep -qx "$p" && line "$p"; done
   breeze=$(echo "$new" | grep -x breeze || true)
   echo
   echo "  y  I accept these terms; go on"

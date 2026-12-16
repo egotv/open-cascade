@@ -141,3 +141,60 @@ def test_a_voice_that_is_not_a_string_is_a_400(voice):
         finally:
             await runner.cleanup()
     assert asyncio.run(run()) == 400
+
+
+def test_stt_worker_is_not_blocked_by_in_flight_tts_and_tts_keeps_single_thread():
+    """STT_WORKER and TTS_WORKER are independent single-thread pools: an active TTS call never stalls Parakeet STT,
+    while TTS calls stay on one dedicated thread for MLX array thread affinity."""
+    import threading
+
+    tts_entered = threading.Event()
+    release_tts = threading.Event()
+    stt_threads, tts_threads = [], []
+
+    def transcribe(wav):
+        stt_threads.append(threading.get_ident())
+        return "heard while speaking"
+
+    def speak(text, voice, instructions):
+        tts_threads.append(threading.get_ident())
+        if text == "block":
+            tts_entered.set()
+            assert release_tts.wait(timeout=5.0)
+        yield b"\1\0" * 600
+
+    async def run():
+        runner = web.AppRunner(speech.app(transcribe, speak))
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession() as s:
+                async def post_tts(text):
+                    async with s.post(f"http://127.0.0.1:{port}/v1/audio/speech", json={"input": text, "voice": "mika"}) as r:
+                        return r.status, await r.read()
+
+                tts_task = asyncio.create_task(post_tts("block"))
+                while not tts_entered.is_set():
+                    await asyncio.sleep(0.01)
+
+                # STT must finish while TTS is still blocked inside TTS_WORKER
+                form = aiohttp.FormData()
+                form.add_field("file", b"RIFF", filename="clip.wav", content_type="audio/wav")
+                async with s.post(f"http://127.0.0.1:{port}/v1/audio/transcriptions", data=form) as r:
+                    stt_status, stt_body = r.status, await r.json()
+
+                release_tts.set()
+                tts1 = await tts_task
+                tts2 = await post_tts("second")
+                return stt_status, stt_body, tts1, tts2
+        finally:
+            release_tts.set()
+            await runner.cleanup()
+
+    stt_status, stt_body, tts1, tts2 = asyncio.run(run())
+    assert stt_status == 200 and stt_body == {"text": "heard while speaking"}
+    assert tts1[0] == 200 and tts2[0] == 200
+    assert len(tts_threads) == 2 and len(set(tts_threads)) == 1  # single TTS thread preserved
+    assert stt_threads[0] != tts_threads[0]  # STT ran on its own worker thread

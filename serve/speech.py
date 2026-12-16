@@ -26,9 +26,10 @@ BREEZE = {"mlx": "mlx-community/Breeze-TTS-2-mlx-4bit", "cuda": "BreezeBlue/Bree
 VOICES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices")
 VOICE = "mika"  # a clip in VOICES, or a CustomVoice speaker: aiden, ryan, serena, ... (TTS_VOICE in .env; speech.py --voice)
 RATE = 24000  # Breeze TTS 2 and Qwen3-TTS speak at 24 kHz, the agent's TTS_SAMPLE_RATE default
-# every model call runs on this one thread: MLX arrays belong to the thread that made them, and one call at a time
-# keeps memory flat. ponytail: a transcription waits for a sentence of speech in progress; one thread per model if that bites
-WORKER = ThreadPoolExecutor(1)
+# Parakeet runs on the CPU (ONNX) while local TTS runs on MLX/CUDA; separate single-thread pools keep MLX arrays
+# on the thread that created them and memory flat, without local TTS blocking Parakeet during eager turns or barge-in.
+STT_WORKER = ThreadPoolExecutor(1, thread_name_prefix="stt")
+TTS_WORKER = ThreadPoolExecutor(1, thread_name_prefix="tts")
 
 
 def pcm(audio):
@@ -172,7 +173,7 @@ def app(transcribe, speak):
 
     async def transcriptions(request):
         form = await request.post()
-        text = await run(WORKER, transcribe, form["file"].file.read())
+        text = await run(STT_WORKER, transcribe, form["file"].file.read())
         return web.json_response({"text": text})
 
     async def speech(request):
@@ -182,14 +183,14 @@ def app(transcribe, speak):
             return web.Response(status=400, text="voice and instructions must be strings")
         chunks = iter(speak(body["input"], voice or VOICE, instructions or ""))
         try:  # the first chunk before the 200: an unknown voice is an error the agent sees, not silence
-            chunk = await run(WORKER, next, chunks, None)
+            chunk = await run(TTS_WORKER, next, chunks, None)
         except ValueError as e:
             return web.Response(status=400, text=str(e))
         out = web.StreamResponse(headers={"Content-Type": "audio/pcm"})
         await out.prepare(request)
         while chunk is not None:
             await out.write(chunk)
-            chunk = await run(WORKER, next, chunks, None)
+            chunk = await run(TTS_WORKER, next, chunks, None)
         await out.write_eof()
         return out
 
@@ -216,8 +217,8 @@ async def main():
     a = p.parse_args()
     VOICE = a.voice.strip() or VOICE
     loop = asyncio.get_running_loop()
-    transcribe = a.stt and await loop.run_in_executor(WORKER, load_stt)
-    speak = a.tts is not None and await loop.run_in_executor(WORKER, load_tts, a.engine, a.tts, VOICE)
+    transcribe = a.stt and await loop.run_in_executor(STT_WORKER, load_stt)
+    speak = a.tts is not None and await loop.run_in_executor(TTS_WORKER, load_tts, a.engine, a.tts, VOICE)
     runner = web.AppRunner(app(transcribe, speak))
     await runner.setup()
     host = os.environ.get("HOST", "127.0.0.1")  # this computer only; docker sets 0.0.0.0 inside the container

@@ -45,3 +45,9 @@ This repo's own code is Apache-2.0 (`LICENSE`). It installs, downloads or calls 
 | Component | Licence | Notes |
 |---|---|---|
 | Kokoro-82M | Apache-2.0 | |
+
+## Optional turn detector (off by default; only when `TURN_DETECTOR=fish-atd`)
+
+| Component | Licence | Notes |
+|---|---|---|
+| Fish Audio Realtime1-Mini-ATD (`fishaudio/realtime1-mini-atd`) and external `atd_server` (`fishaudio/fish-realtime`, reached via `FISH_ATD_URL`) | Fish Audio Community License Agreement, Version 1.1 (FACL v1.1) | Opt-in only (`TURN_DETECTOR=fish-atd`, off by default). Free for research, non-commercial use, and commercial use below USD 500,000 annual revenue (including affiliates and client when deployed as a consultant/integrator); no Hosted Service and no training/distilling other models on its outputs; commercial use at or above the threshold requires a separate written licence from Fish Audio (https://fish.audio, business@fish.audio). Attribution notice: "These Fish Audio Materials are licensed under the Fish Audio Community License, Version 1.1. Copyright © 39 AI, INC. All Rights Reserved." Products or services using it must prominently display "Built with Fish Audio" and bind end users to Section IV(b) restrictions. Upstream notices in the model repo cover Qwen3.5 / Qwen3-Omni (Apache-2.0) and LibriSpeech (CC-BY-4.0). This repo does not bundle or download Fish weights or `fish-realtime` code; `kit/fish_atd.py` and `kit/atd_loop.py` are clean-room Apache-2.0 WebSocket protocol client glue. |
