@@ -106,13 +106,31 @@ class Call(Agent):
 
 
 def prewarm(proc: JobProcess):
-    proc.userdata["vad"] = silero.VAD.load()
+    if CFG["TURN_DETECTOR"] == "v1-mini":
+        proc.userdata["vad"] = silero.VAD.load()
 
 
 async def entrypoint(ctx: JobContext):
     caller = await ctx.wait_for_participant()
     # the voice picked on the page rides in the caller's token (web/server.py checks it is one the voice server speaks)
     voice = caller.attributes.get("voice")
+    prompt = system_prompt(caller.metadata[:MAX_PROMPT], CFG)  # the page's prompt rides in the caller's token
+    log.info("prompt: %d characters (%d from the caller); voice %s", len(prompt), len(caller.metadata), voice or "default")
+    if CFG["TURN_DETECTOR"] == "fish-atd":
+        from kit.atd_loop import run_atd_call
+
+        await run_atd_call(
+            ctx=ctx,
+            caller=caller,
+            cfg=CFG,
+            prompt=prompt,
+            stt=make_stt(CFG),
+            llm_engine=openai.LLM(model=CFG["MODEL_NAME"], base_url=CFG["MODEL_BASE_URL"], api_key=CFG["MODEL_API_KEY"],
+                                  temperature=CFG["MODEL_TEMPERATURE"], extra_body=CFG["MODEL_EXTRA_BODY"]),
+            tts=make_tts({**CFG, "TTS_VOICE": voice} if voice else CFG),
+            logger=log,
+        )
+        return
     session = AgentSession(
         stt=make_stt(CFG),
         llm=openai.LLM(model=CFG["MODEL_NAME"], base_url=CFG["MODEL_BASE_URL"], api_key=CFG["MODEL_API_KEY"],
@@ -135,8 +153,6 @@ async def entrypoint(ctx: JobContext):
             # 1 s after the goodbye has played, so its tail reaches the caller; deleting the room ends the call on the page too
             nudge(session, said, log, hang_up=lambda: asyncio.get_running_loop().call_later(1.0, ctx.delete_room))
 
-    prompt = system_prompt(caller.metadata[:MAX_PROMPT], CFG)  # the page's prompt rides in the caller's token
-    log.info("prompt: %d characters (%d from the caller); voice %s", len(prompt), len(caller.metadata), voice or "default")
     await session.start(agent=Call(ctx.room.name, prompt), room=ctx.room)
     if CFG["HELLO_NOTE"]:
         session.generate_reply(instructions=HELLO)
