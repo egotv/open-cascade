@@ -35,8 +35,9 @@ def test_set_weights_win_and_the_disk_is_checked(tmp_path):
 def test_blank_weights_pick_a_build():
     weights, lines, _, stop = plan({}, "mlx", 64, 0, 500, lambda r: False)
     assert weights == "ego-ai/Gemma-4-31B-Persona-Voice-mlx-6bit" and stop is None and "24.9 GB" in lines[-1]
-    _, _, exports, _ = plan({"MAX_LEN": "4000"}, "cuda", 0, 45, 500, lambda r: False)
-    assert exports == {}  # a setting already made is kept
+    _, _, exports, stop = plan({"MAX_LEN": "4000", "STT_MODEL": "parakeet"}, "cuda", 0, 45, 500, lambda r: False)
+    assert stop is None and exports == {}  # a setting already made is kept
+    assert "STT_MODEL=parakeet" in plan({"MAX_LEN": "4000"}, "cuda", 0, 45, 500, lambda r: False)[3]
 
 
 def test_no_local_route_says_what_to_do():
@@ -140,3 +141,88 @@ def test_the_plan_step_is_valid_python_and_reads_only_this_folders_env():
     assert "'" not in code  # inside a single-quoted shell string a ' ends it: the rest would run as shell
     compile(code, "up.sh plan", "exec")
     assert 'load_dotenv(".env")' in code
+
+
+@NO_UV
+@pytest.mark.parametrize("env_line", [
+    "STT_MODEL = parakeet",
+    "STT_MODEL=parakeet  ",
+    'STT_MODEL="parakeet"',
+    'STT_MODEL="parakeet"  # comment with "quotes"',
+    "export STT_MODEL = 'parakeet' # comment",
+    "  export   STT_MODEL =  NEMO-PARAKEET-TDT-0.6B-V3  ",
+])
+def test_up_dotenv_parakeet_variants_never_skip_licence_notice(tmp_path, env_line):
+    """Whitespace, quotes, export prefixes, and inline comments in .env must still trigger the Parakeet licence notice."""
+    (tmp_path / ".env").write_text(f"ACCEPT_LICENCES=breeze,model,turn-detector\n{env_line}\n")
+    r = up(tmp_path, {"NO_INSTALL": "1"})
+    assert r.returncode == 2 and PARAKEET in r.stdout, r.stdout + r.stderr
+
+
+@NO_UV
+def test_up_env_override_parakeet_shows_licence_notice(tmp_path):
+    """Shell env STT_MODEL=parakeet overrides .env and triggers the Parakeet notice even with surrounding spaces."""
+    (tmp_path / ".env").write_text("ACCEPT_LICENCES=breeze,model,turn-detector\nSTT_MODEL=0.6b\n")
+    for val in ("parakeet", "  parakeet  "):
+        r = up(tmp_path, {"STT_MODEL": val, "NO_INSTALL": "1"})
+        assert r.returncode == 2 and PARAKEET in r.stdout, r.stdout + r.stderr
+
+
+def test_up_runtime_licence_guard_blocks_dotenv_interpolation_bypass(tmp_path):
+    """Hard guard after eval "$plan" catches even python-dotenv interpolation that shell parsing cannot see."""
+    uv_bin = shutil.which("uv")
+    if not uv_bin:
+        pytest.skip("uv not installed")
+    for f in ("up.sh", ".env.example", "pyproject.toml", "uv.lock"):
+        if (REPO / f).exists():
+            shutil.copy(REPO / f, tmp_path)
+    shutil.copytree(REPO / "kit", tmp_path / "kit")
+    shutil.copytree(REPO / "serve" / "voices", tmp_path / "serve" / "voices", dirs_exist_ok=True)
+    # Reuse the repo's venv so uv run python needs zero network
+    os.symlink(REPO / ".venv", tmp_path / ".venv")
+    # Shell sees literal ${PARA}, while python-dotenv resolves STT_MODEL=parakeet
+    (tmp_path / ".env").write_text(
+        "ACCEPT_LICENCES=hosted,turn-detector\n"
+        "MODEL_BASE_URL=https://api.example.com/v1\n"
+        "TTS_PROVIDER=cartesia\n"
+        "CARTESIA_API_KEY=k\n"
+        "PARA=parakeet\n"
+        "STT_MODEL=${PARA}\n"
+    )
+    r = subprocess.run(
+        ["bash", "up.sh"], cwd=tmp_path, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        env={"PATH": f"{Path(uv_bin).parent}:/usr/sbin:/usr/bin:/bin", "HOME": str(tmp_path), "NO_INSTALL": "1",
+             "UV_OFFLINE": "1", "UV_NO_SYNC": "1"},
+    )
+    assert r.returncode == 2 and "Licence acceptance required for: parakeet" in r.stdout, r.stdout + r.stderr
+
+
+def test_docker_compose_speech_command_respects_providers(tmp_path):
+    """docker-compose.yml speech service only passes --stt when STT_PROVIDER=local and --tts/--voice when TTS_PROVIDER=local."""
+    import yaml
+    compose = yaml.safe_load((REPO / "docker-compose.yml").read_text())
+    cmd = compose["services"]["speech"]["command"]
+    assert cmd[:2] == ["sh", "-c"]
+    shell_cmd = cmd[2].replace("$$", "$")
+    (tmp_path / "serve").mkdir()
+    (tmp_path / "serve" / "speech.sh").write_text('#!/bin/sh\nprintf "<%s>\\n" "$@"\n')
+
+    def run_cmd(env):
+        r = subprocess.run(["sh", "-c", shell_cmd], cwd=tmp_path, capture_output=True, text=True, check=True, env=env)
+        return r.stdout.splitlines()
+
+    # Hosted Deepgram STT (nova-3) + local TTS: must NOT pass --stt or nova-3
+    out_dg = run_cmd({"STT_PROVIDER": "deepgram", "STT_MODEL": "nova-3", "TTS_PROVIDER": "local", "TTS_MODEL": "", "TTS_VOICE": "mika"})
+    assert out_dg == ["<cuda>", "<--tts>", "<>", "<--voice>", "<mika>"]
+
+    # Local STT (1.7b) + hosted Cartesia TTS: must NOT pass --tts or --voice
+    out_local_stt = run_cmd({"STT_PROVIDER": "local", "STT_MODEL": "1.7b", "TTS_PROVIDER": "cartesia", "TTS_MODEL": "sonic-3", "TTS_VOICE": "v1"})
+    assert out_local_stt == ["<cuda>", "<--stt>", "<1.7b>"]
+
+    # Both local (default)
+    out_both = run_cmd({"STT_PROVIDER": "local", "STT_MODEL": "", "TTS_PROVIDER": "local", "TTS_MODEL": "", "TTS_VOICE": ""})
+    assert out_both == ["<cuda>", "<--stt>", "<>", "<--tts>", "<>", "<--voice>", "<>"]
+
+    # Both hosted: exits cleanly without launching speech.sh
+    out_none = run_cmd({"STT_PROVIDER": "deepgram", "STT_MODEL": "nova-3", "TTS_PROVIDER": "cartesia", "TTS_MODEL": "sonic-3", "TTS_VOICE": "v1"})
+    assert all(not line.startswith("<cuda>") for line in out_none)

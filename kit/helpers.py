@@ -174,11 +174,13 @@ HOSTED = ("Run the model somewhere else and the rest here: in .env set MODEL_BAS
           " The room server, the agent and the page still run on this computer.")
 
 
-def pick_weights(engine, mem_gb, gpu_gb, local_speech):
+def pick_weights(engine, mem_gb, gpu_gb, local_speech, gpu_stt=False, local_tts=None):
     """The build for this machine when MODEL_WEIGHTS is blank -> (BUILDS key, why, settings ./up.sh sets unless already set).
     Key None: no local route, and why says what to do. engine: platform(); mem_gb: memory (a Mac); gpu_gb: the first GPU's
-    memory (NVIDIA); local_speech: STT_PROVIDER or TTS_PROVIDER is local. Limits: README, What Mac you need and the NVIDIA table."""
+    memory (NVIDIA); local_speech: STT_PROVIDER or TTS_PROVIDER is local; gpu_stt: local STT runs on the GPU (Qwen3-ASR,
+    not CPU Parakeet); local_tts: TTS_PROVIDER is local (defaults to local_speech when omitted). Limits: README."""
     mem, gpu = f"{mem_gb:.0f} GB of memory", f"GPU with {gpu_gb:.0f} GB"
+    tts = local_speech if local_tts is None else local_tts
     if engine == "mlx":
         if mem_gb >= 64:
             return "mlx-6bit", f"{mem}: room for the 6-bit build (a whole call peaks near 37 GB)", {}
@@ -193,11 +195,15 @@ def pick_weights(engine, mem_gb, gpu_gb, local_speech):
         if gpu_gb >= 70:
             return "merged", f"{gpu}: the merged weights, FP8 at load", {}
         if gpu_gb >= 44:  # a 48 GB card shows about 45 GiB
+            if gpu_stt and tts:
+                return None, (f"{gpu}: the merged FP8 model plus local voice already peaked at 44.3 GiB on an A40, "
+                              "leaving no room on the GPU for local Qwen3-ASR. Set STT_MODEL=parakeet in .env to run "
+                              "speech to text on the CPU (CC-BY-4.0), or use hosted speech: " + HOSTED_SPEECH), {}
             return "merged", f"{gpu}: the merged weights, FP8 at load, calls up to 2,000 tokens (about 1.7 GiB is left for them)", \
                 {"MAX_LEN": "2000"}
         if gpu_gb >= 22:
-            if local_speech:
-                return None, f"{gpu}: the 4-bit model fits, the local voice beside it does not. " + HOSTED_SPEECH, {}
+            if gpu_stt or tts:
+                return None, f"{gpu}: the 4-bit model fits, local GPU speech beside it does not. " + HOSTED_SPEECH, {}
             return "W4A16", f"{gpu}: the 4-bit W4A16 build", {"GPU_MEM": "0.95"}
         return None, f"{gpu}: too little for the model (the 4-bit build is 17.4 GiB of weights). " + HOSTED, {}
     return None, HOSTED, {}
@@ -265,7 +271,8 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
         if weights:
             lines.append(f"model: {weights} (MODEL_WEIGHTS)")
         else:
-            key, why, exports = pick_weights(engine, mem_gb, gpu_gb, stt or tts)
+            gpu_stt = stt and not is_parakeet_stt(cfg["STT_MODEL"])
+            key, why, exports = pick_weights(engine, mem_gb, gpu_gb, stt or tts, gpu_stt=gpu_stt, local_tts=tts)
             if not key:
                 return None, lines, {}, why
             weights = BUILDS[key][0]

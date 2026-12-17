@@ -76,7 +76,7 @@ def test_agent_stt_language_passthrough():
         frame = rtc.AudioFrame(b"\0\x20" * 1600, sample_rate=16000, num_channels=1, samples_per_channel=1600)
         out = []
         try:
-            for stt_lang in ("", "auto", "es", "ja", "ar"):
+            for stt_lang in ("", "auto", "es", "ja", "ar", "zh-HK", "zh_yue"):
                 cfg = {**agent.CFG, "STT_PROVIDER": "local", "STT_LANGUAGE": stt_lang,
                        "STT_BASE_URL": f"http://127.0.0.1:{port}/v1"}
                 client = agent.make_stt(cfg)
@@ -89,8 +89,9 @@ def test_agent_stt_language_passthrough():
             await runner.cleanup()
         return out
 
-    assert asyncio.run(run()) == ["ok:None", "ok:None", "ok:es", "ok:ja", "ok:ar"]
-    assert seen == [None, None, "es", "ja", "ar"]
+    assert asyncio.run(run()) == ["ok:None", "ok:None", "ok:es", "ok:ja", "ok:ar", "ok:yue", "ok:yue"]
+    assert seen == [None, None, "es", "ja", "ar", "yue", "yue"]
+    assert speech.normalize_language(seen[-1]) == "Cantonese"
 
 
 def test_wav_to_float_and_silence_gate(monkeypatch):
@@ -344,11 +345,11 @@ def test_mika_loads_breeze_with_the_shipped_clip_and_a_preset_loads_customvoice(
     assert calls[1]["ref_text"] == open(os.path.join(speech.VOICES, "mika.txt")).read().strip() != ""
     shipped = speech.VOICES
     monkeypatch.setattr(speech, "VOICES", str(tmp_path))
-    (tmp_path / "kris.wav").write_bytes(b"RIFF"), (tmp_path / "kris.txt").write_text("my words\n")
-    assert list(speak("Hi.", "kris")) and calls[-1]["ref_audio"] == str(tmp_path / "kris.wav") and calls[-1]["ref_text"] == "my words"
+    (tmp_path / "caller.wav").write_bytes(b"RIFF"), (tmp_path / "caller.txt").write_text("my words\n")
+    assert list(speak("Hi.", "caller")) and calls[-1]["ref_audio"] == str(tmp_path / "caller.wav") and calls[-1]["ref_text"] == "my words"
     assert list(speak("Hi.", "", "a deep old man")) and calls[-1]["instruct"] == "a deep old man" and calls[-1]["cfg_scale"] == 4.0
     assert "ref_audio" not in calls[-1] and loaded == [speech.BREEZE["mlx"]]  # one model, loaded once
-    for bad in ("aiden", "../kris"):
+    for bad in ("aiden", "../caller"):
         with pytest.raises(ValueError, match="no clip"):
             next(speak("Hi.", bad))
     monkeypatch.setattr(speech, "VOICES", shipped)
@@ -378,3 +379,191 @@ def test_a_voice_that_is_not_a_string_is_a_400(voice):
         finally:
             await runner.cleanup()
     assert asyncio.run(run()) == 400
+
+
+def test_real_decode_wav_and_malformed_uploads_return_400():
+    """Real _decode_wav rejects non-WAV, truncated headers/frames, 8-bit WAV, zero rate, and string file fields with HTTP 400."""
+    import struct
+    # Build a valid stereo 16-bit WAV, then truncate its data chunk to 3 bytes (not divisible by 2 * 2 = 4)
+    good_stereo = _wav([1000, -1000, 2000, -2000], rate=16000, channels=2)
+    truncated_frames = good_stereo[:-5]
+    # Build a valid WAV header with sample rate patched to 0
+    good_mono = bytearray(_wav([1000] * 10, rate=16000, channels=1))
+    struct.pack_into("<I", good_mono, 24, 0)  # SampleRate at byte offset 24
+    zero_rate_wav = bytes(good_mono)
+    eight_bit_wav = _wav(b"\x80" * 16, rate=16000, channels=1, width=1)
+
+    def real_decoder_transcribe(wav_bytes, language=None):
+        audio, rate = speech._decode_wav(wav_bytes)
+        return f"decoded:{len(audio)}@{rate}"
+
+    async def run():
+        runner = web.AppRunner(speech.app(real_decoder_transcribe, None))
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        url = f"http://127.0.0.1:{port}/v1/audio/transcriptions"
+        statuses = {}
+        try:
+            async with aiohttp.ClientSession() as s:
+                for label, payload in (
+                    ("non_wav", b"not a wav at all"),
+                    ("empty", b""),
+                    ("truncated_header", b"RIFF\x24\x00\x00\x00WAVEfmt "),
+                    ("truncated_frames", truncated_frames),
+                    ("eight_bit", eight_bit_wav),
+                    ("zero_rate", zero_rate_wav),
+                ):
+                    form = aiohttp.FormData()
+                    form.add_field("file", payload, filename="bad.wav", content_type="audio/wav")
+                    async with s.post(url, data=form) as r:
+                        statuses[label] = r.status
+                # Plain string `file` field (no .file attribute) -> 400, not 500 AttributeError
+                async with s.post(url, data={"file": "plain-string-not-file"}) as r:
+                    statuses["string_file"] = r.status
+                async with s.post(url, data={}) as r:
+                    statuses["missing_file"] = r.status
+                # Valid 16-bit WAV still returns 200
+                ok_form = aiohttp.FormData()
+                ok_form.add_field("file", _wav([1000] * 16, rate=16000), filename="ok.wav", content_type="audio/wav")
+                async with s.post(url, data=ok_form) as r:
+                    statuses["valid"] = (r.status, await r.json())
+        finally:
+            await runner.cleanup()
+        return statuses
+
+    statuses = asyncio.run(run())
+    for k in ("non_wav", "empty", "truncated_header", "truncated_frames", "eight_bit", "zero_rate", "string_file", "missing_file"):
+        assert statuses[k] == 400, f"{k} returned {statuses[k]}"
+    assert statuses["valid"] == (200, {"text": "decoded:16@16000"})
+
+
+def test_cli_stt_backend_alone_enables_stt():
+    """Passing --stt-backend parakeet without --stt implies --stt='' so /v1/audio/transcriptions is registered."""
+    a = speech.parse_args(["--engine", "cpu", "--stt-backend", "parakeet"])
+    assert a.stt == "" and a.stt_backend == "parakeet"
+    assert speech.resolve_stt(a.engine, a.stt, a.stt_backend) == ("parakeet", speech.PARAKEET)
+    a_tts_only = speech.parse_args(["--engine", "mlx", "--tts"])
+    assert a_tts_only.stt is None and a_tts_only.tts == ""
+
+
+def test_bind_transcribe_signatures():
+    """_bind_transcribe handles positional, keyword-only language, *args, **kwargs, and 1-arg fakes without mishandling kw-only."""
+    assert speech._bind_transcribe(lambda w: ("1arg", w))(b"x", "es") == ("1arg", b"x")
+    assert speech._bind_transcribe(lambda w, language=None: ("pos_or_kw", w, language))(b"x", "es") == ("pos_or_kw", b"x", "es")
+    assert speech._bind_transcribe(lambda w, *, language=None: ("kwonly", w, language))(b"x", "es") == ("kwonly", b"x", "es")
+    assert speech._bind_transcribe(lambda w, lang: ("pos2", w, lang))(b"x", "es") == ("pos2", b"x", "es")
+    assert speech._bind_transcribe(lambda *a: ("varpos", a))(b"x", "es") == ("varpos", (b"x", "es"))
+    assert speech._bind_transcribe(lambda w, **kw: ("varkw", w, kw))(b"x", "es") == ("varkw", b"x", {"language": "es"})
+    assert speech._bind_transcribe(lambda w, *, other=1: ("kwother", w, other))(b"x", "es") == ("kwother", b"x", 1)
+
+
+def test_mlx_tts_streams_do_not_interleave_while_stt_runs_between_chunks(monkeypatch):
+    """TTS_STREAM_LOCK serializes full MLX TTS streams (no chunk interleaving) while MLX_LOCK still lets STT run between chunks."""
+    import threading
+    events, events_lock = [], threading.Lock()
+    a0_yielded, release_a = threading.Event(), threading.Event()
+
+    def record(ev):
+        with events_lock:
+            events.append(ev)
+
+    class FakeTTSModel:
+        def generate(self, text, **kw):
+            for i in range(3):
+                record(f"{text}:{i}")
+                yield type("R", (), {"audio": [0.25]})()
+
+    class FakeSTTModel:
+        def generate(self, audio, language=None):
+            if np.any(audio):
+                record("STT")
+                return type("Out", (), {"text": "mid-stream"})
+            return type("Out", (), {"text": ""})
+
+    import numpy as np
+    core = type(sys)("mlx.core")
+    core.set_cache_limit = lambda n: None
+    tts_utils = type(sys)("mlx_audio.tts.utils")
+    tts_utils.load_model = lambda name: FakeTTSModel()
+    stt_utils = type(sys)("mlx_audio.stt.utils")
+    stt_utils.load_model = lambda name: FakeSTTModel()
+    for m in ("mlx", "mlx_audio", "mlx_audio.tts", "mlx_audio.stt"):
+        monkeypatch.setitem(sys.modules, m, type(sys)(m))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    monkeypatch.setitem(sys.modules, "mlx_audio.tts.utils", tts_utils)
+    monkeypatch.setitem(sys.modules, "mlx_audio.stt.utils", stt_utils)
+
+    speak = speech.load_tts("mlx", "", "aiden")
+    transcribe = speech.load_stt("mlx")
+
+    # 1) Direct multi-threaded test: Stream B cannot interleave Stream A, while STT slips between A:0 and A:1
+    wav = _wav([16384] * 1600, rate=16000)
+
+    def run_a():
+        it = speak("A", "aiden")
+        next(it)  # A:0
+        a0_yielded.set()
+        assert release_a.wait(timeout=5.0)
+        list(it)  # A:1, A:2
+
+    def run_b():
+        assert a0_yielded.wait(timeout=5.0)
+        list(speak("B", "aiden"))
+
+    t_a = threading.Thread(target=run_a)
+    t_b = threading.Thread(target=run_b)
+    t_a.start()
+    t_b.start()
+    assert a0_yielded.wait(timeout=5.0)
+    # Give Thread B a moment to hit TTS_STREAM_LOCK; STT must STILL complete immediately!
+    import time
+    time.sleep(0.05)
+    assert transcribe(wav) == "mid-stream"
+    release_a.set()
+    t_a.join(timeout=5.0)
+    t_b.join(timeout=5.0)
+    assert not t_a.is_alive() and not t_b.is_alive()
+    assert events == ["A:0", "STT", "A:1", "A:2", "B:0", "B:1", "B:2"]
+
+    # 2) Early close (disconnect) releases TTS_STREAM_LOCK immediately so the next stream runs cleanly
+    gen = speak("C", "aiden")
+    next(gen)
+    gen.close()
+    assert not speech.TTS_STREAM_LOCK.locked()
+    assert len(list(speak("D", "aiden"))) == 3
+
+    # 3) Concurrent HTTP /v1/audio/speech + /v1/audio/transcriptions: no deadlock, no TTS interleaving
+    events.clear()
+
+    async def run_http():
+        runner = web.AppRunner(speech.app(transcribe, speak))
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession() as s:
+                async def post_tts(label):
+                    async with s.post(f"http://127.0.0.1:{port}/v1/audio/speech", json={"input": label, "voice": "aiden"}) as r:
+                        return r.status, await r.read()
+
+                async def post_stt():
+                    form = aiohttp.FormData()
+                    form.add_field("file", wav, filename="c.wav", content_type="audio/wav")
+                    async with s.post(f"http://127.0.0.1:{port}/v1/audio/transcriptions", data=form) as r:
+                        return r.status, await r.json()
+
+                r1, r2, rs = await asyncio.gather(post_tts("X"), post_tts("Y"), post_stt())
+                return r1, r2, rs
+        finally:
+            await runner.cleanup()
+
+    r1, r2, rs = asyncio.run(run_http())
+    assert r1[0] == 200 and r2[0] == 200 and rs == (200, {"text": "mid-stream"})
+    tts_events = [e for e in events if e != "STT"]
+    assert tts_events in (
+        ["X:0", "X:1", "X:2", "Y:0", "Y:1", "Y:2"],
+        ["Y:0", "Y:1", "Y:2", "X:0", "X:1", "X:2"],
+    ), events

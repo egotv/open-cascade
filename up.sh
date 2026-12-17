@@ -15,7 +15,7 @@ case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*)
 esac
 [ -f .env ] || { cp .env.example .env; echo "made .env from .env.example"; }
 setenv() {  # setenv KEY VALUE: set one line in .env (replace it, or add it)
-  awk -v k="$1" -v v="$2" 'BEGIN {done = 0} $0 ~ "^" k "=" {print k "=" v; done = 1; next} {print} END {if (!done) print k "=" v}' \
+  awk -v k="$1" -v v="$2" 'BEGIN {done = 0} $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "[[:space:]]*=" {print k "=" v; done = 1; next} {print} END {if (!done) print k "=" v}' \
     .env > .env.tmp && mv .env.tmp .env
 }
 need() {  # need NAME "COMMAND": install NAME with its maker's installer, or with NO_INSTALL=1 print the command and stop
@@ -27,10 +27,50 @@ need() {  # need NAME "COMMAND": install NAME with its maker's installer, or wit
 # licence notice, before anything downloads (the .venv brings the turn detector): only the parts this setup downloads or
 # runs, and only those not accepted before. Accepted parts are kept in .env (ACCEPT_LICENCES=breeze,model,...; 1 there =
 # every part). ACCEPT_LICENCES=1 ./up.sh answers yes for scripts. Settings: the shell environment wins over .env, as for the agent.
-get() {  # get KEY: its value from the environment, else from .env (python-dotenv reads it the same way for plain values)
-  eval "v=\${$1:-}"
-  [ -n "$v" ] || v=$(sed -n "s/^\(export \)\{0,1\}$1=//p" .env | tail -1 | tr -d '\r' | sed "s/ #.*//; s/^[\"']//; s/[\"']\$//")
-  echo "$v"
+trim() { printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
+dotenv_get() {  # dotenv_get KEY: its value from .env, normalized like python-dotenv + kit.helpers.config
+  awk -v k="$1" '
+    { sub(/\r$/, "") }
+    {
+      line = $0
+      sub(/^[[:space:]]*/, "", line)
+      if (line ~ /^export[[:space:]]+/) sub(/^export[[:space:]]+/, "", line)
+      if (index(line, k) != 1) next
+      rest = substr(line, length(k) + 1)
+      if (rest !~ /^[[:space:]]*=/) next
+      sub(/^[[:space:]]*=[[:space:]]*/, "", rest)
+      val = rest; found = 1
+    }
+    END {
+      if (!found) exit
+      if (substr(val, 1, 1) == "\"" && match(val, /^"([^"\\]|\\.)*"([[:space:]]*(#.*)?)?$/)) {
+        match(val, /^"([^"\\]|\\.)*"/)
+        val = substr(val, 2, RLENGTH - 2)
+      } else if (substr(val, 1, 1) == "\047" && match(val, /^\047[^\047]*\047([[:space:]]*(#.*)?)?$/)) {
+        match(val, /^\047[^\047]*\047/)
+        val = substr(val, 2, RLENGTH - 2)
+      } else {
+        sub(/[[:space:]]+#.*$/, "", val)
+      }
+      sub(/^[[:space:]]+/, "", val); sub(/[[:space:]]+$/, "", val)
+      print val
+    }
+  ' .env
+}
+get() {  # get KEY: its value from the environment (if set), else from .env
+  local is_set v
+  eval "is_set=\${$1+set} v=\${$1:-}"
+  if [ -n "$is_set" ]; then
+    trim "$v"; printf '\n'
+    return
+  fi
+  dotenv_get "$1"
+}
+has_licence() {  # has_licence PART ACCEPTED: 0 when PART (or 1) is in comma-separated ACCEPTED
+  local acc
+  acc=$(printf '%s' "$2" | tr -d '[:space:]')
+  case ",$acc," in (*,1,* | *,"$1",*) return 0 ;; esac
+  return 1
 }
 parts() {  # the parts with terms this setup uses
   echo turn-detector
@@ -64,8 +104,8 @@ L
     hosted) echo "- A hosted service you turn on in .env: that provider's terms." ;;
   esac
 }
-accepted=$(sed -n 's/^ACCEPT_LICENCES=//p' .env | tail -1 | tr -d '\r')  # from .env; 1 = every part
-new=$(parts | sort -u | while read -r p; do case ",$accepted," in (*,1,* | *,"$p",*) ;; (*) echo "$p" ;; esac; done)
+accepted=$(dotenv_get ACCEPT_LICENCES)  # from .env; 1 = every part
+new=$(parts | sort -u | while read -r p; do has_licence "$p" "$accepted" || echo "$p"; done)
 if [ -n "$new" ]; then
   echo
   echo "Licences. This repo's code is Apache-2.0. It downloads and runs parts that have their own licences (all of them in"
@@ -77,7 +117,7 @@ if [ -n "$new" ]; then
   echo "  y  I accept these terms; go on"
   [ -n "$breeze" ] && echo "  a  use the local voice aiden instead of Breeze TTS 2 (Qwen3-TTS, Apache-2.0); go on"
   echo "  q  quit"
-  if [ "${ACCEPT_LICENCES:-}" = 1 ]; then answer=y
+  if [ "$(trim "${ACCEPT_LICENCES:-}")" = 1 ]; then answer=y
   elif [ -t 0 ]; then printf "> "; read -r answer
   else
     echo
@@ -93,7 +133,7 @@ if [ -n "$new" ]; then
     *) echo "Stopped. Nothing was downloaded."; exit 1 ;;
   esac
   # keep every part accepted so far; a part added later (say, back to the Breeze voice) is asked for on its own
-  kept=$( { echo "$accepted" | tr , '\n'; parts; } | grep . | sort -u | paste -sd , -)
+  kept=$( { echo "$accepted" | tr -d '[:space:]' | tr , '\n'; parts; } | grep . | sort -u | paste -sd , -)
   setenv ACCEPT_LICENCES "$kept"; echo "answer kept in .env (ACCEPT_LICENCES=$kept): asked again only for a part added later"
 fi
 
@@ -119,7 +159,7 @@ gpu=0; command -v nvidia-smi >/dev/null && gpu=$(nvidia-smi --query-gpu=memory.t
 plan=$(MEM="$mem" GPU="$gpu" SYSTEM="$system" MACHINE="$machine" uv run python -c 'import os, shlex, shutil, sys
 from pathlib import Path
 from dotenv import load_dotenv; load_dotenv(".env")  # this folder only, never a parent folder
-from kit.helpers import config, plan, platform
+from kit.helpers import config, is_parakeet_stt, plan, platform
 e = os.environ
 engine = platform(e["SYSTEM"], e["MACHINE"], e["GPU"] != "0") or ""
 hub = Path(e.get("HF_HUB_CACHE") or Path(e.get("HF_HOME") or Path.home() / ".cache" / "huggingface") / "hub")
@@ -135,10 +175,38 @@ cfg = config(e)
 print("model_weights=" + shlex.quote(weights or "") + " engine=" + engine)
 for k in ("MODEL_BASE_URL", "LIVEKIT_URL", "WEB_PORT"): print(k.lower() + "=" + shlex.quote(e.get(k, "").strip()))
 for k in ("STT_PROVIDER", "STT_MODEL", "TTS_PROVIDER", "TTS_MODEL", "TTS_VOICE"): print(k.lower() + "=" + shlex.quote(cfg[k]))
+print("stt_is_parakeet=" + ("1" if cfg["STT_PROVIDER"] == "local" and is_parakeet_stt(cfg["STT_MODEL"]) else "0"))
 for k, v in exports.items(): print("echo " + shlex.quote(f"{k}={v}") + "; export " + k + "=" + shlex.quote(v))
 for k in ("TP", "GPU_MEM", "MAX_LEN", "ADAPTER", "HOST"):  # serve/vllm.sh reads these from the environment
     if e.get(k): print("export " + k + "=" + shlex.quote(e[k]))')
 eval "$plan"
+
+# Hard guard on the Python-resolved runtime config: even if .env used syntax python-dotenv expands differently from shell
+# (e.g. variable interpolation), never download or launch a licensed part that was not accepted in ACCEPT_LICENCES.
+runtime_parts() {
+  echo turn-detector
+  case "$stt_provider" in
+    local) [ "${stt_is_parakeet:-0}" = 1 ] && echo parakeet ;;
+    *) echo hosted ;;
+  esac
+  case "$tts_provider" in
+    local) voice=$(printf '%s' "${tts_voice:-mika}" | tr A-Z a-z); [ -f "serve/voices/${voice}.wav" ] && echo breeze ;;
+    *) echo hosted ;;
+  esac
+  case "$model_base_url" in "" | http://127.0.0.1[:/]* | http://localhost[:/]*) echo model ;; *) echo hosted ;; esac
+  case "$livekit_url" in "" | ws://127.0.0.1* | ws://localhost*) ;; *) echo hosted ;; esac
+}
+env_accepted=$(trim "${ACCEPT_LICENCES:-}")
+file_accepted=$(dotenv_get ACCEPT_LICENCES)
+missing_licences=$(runtime_parts | sort -u | while read -r p; do
+  has_licence "$p" "$env_accepted" || has_licence "$p" "$file_accepted" || echo "$p"
+done | paste -sd , -)
+if [ -n "$missing_licences" ]; then
+  echo
+  echo "Licence acceptance required for: $missing_licences (resolved from .env / environment)."
+  echo "Read THIRD-PARTY.md, then accept the terms in ./up.sh or run: ACCEPT_LICENCES=1 ./up.sh"
+  exit 2
+fi
 
 case "$livekit_url" in "" | ws://127.0.0.1* | ws://localhost*)  # before any model download: never fail an hour in
   if ! command -v livekit-server >/dev/null; then
@@ -179,7 +247,7 @@ set --
 [ "$tts_provider" = local ] && set -- "$@" --tts "$tts_model" --voice "$tts_voice"
 if [ $# -gt 0 ]; then
   start speech sh serve/speech.sh "${engine:-cpu}" "$@"
-  echo "waiting for local speech: the first start downloads about 4 GB"
+  echo "waiting for local speech: the first start downloads the local speech models"
   t0=$SECONDS
   until curl -sf -m 5 http://127.0.0.1:8301/health >/dev/null; do
     kill -0 "${pids##* }" 2>/dev/null || { echo "the speech server stopped: see logs/speech.log"; exit 1; }

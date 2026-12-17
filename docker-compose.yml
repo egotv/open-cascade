@@ -43,10 +43,22 @@ services:
   speech:
     profiles: [nvidia]
     image: open-cascade
-    command: ["sh", "-c", "exec sh serve/speech.sh cuda --stt \"$$STT_MODEL\" --tts \"$$TTS_MODEL\" --voice \"$$TTS_VOICE\""]
+    command:
+      - sh
+      - -c
+      - >-
+        set --;
+        stt_p=$$(printf '%s' "$$STT_PROVIDER" | tr -d '[:space:]');
+        tts_p=$$(printf '%s' "$$TTS_PROVIDER" | tr -d '[:space:]');
+        [ "$${stt_p:-local}" = local ] && set -- "$$@" --stt "$$STT_MODEL";
+        [ "$${tts_p:-local}" = local ] && set -- "$$@" --tts "$$TTS_MODEL" --voice "$$TTS_VOICE";
+        [ $$# -gt 0 ] || { echo "neither STT_PROVIDER nor TTS_PROVIDER is local; speech server not needed"; exit 0; };
+        exec sh serve/speech.sh cuda "$$@"
     environment:
       HOST: 0.0.0.0
+      STT_PROVIDER: ${STT_PROVIDER:-local}
       STT_MODEL: ${STT_MODEL:-}
+      TTS_PROVIDER: ${TTS_PROVIDER:-local}
       TTS_MODEL: ${TTS_MODEL:-}
       TTS_VOICE: ${TTS_VOICE:-}
     volumes: ["cache:/root/.cache", "./serve/voices:/app/serve/voices"]

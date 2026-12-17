@@ -89,7 +89,8 @@ Running it again skips what is done and asks nothing it asked before. In a scrip
 | Apple Silicon Mac, 64 GB+ | everything local, 6-bit model |
 | Apple Silicon Mac, 48 GB | everything local, 4-bit model |
 | Apple Silicon Mac, 36 GB | 4-bit model local; it asks for hosted speech in `.env` |
-| Linux, NVIDIA 80 GB / 48 GB | everything local, merged weights (48 GB: `MAX_LEN=2000`) |
+| Linux, NVIDIA 80 GB | everything local, merged weights (FP8 at load) |
+| Linux, NVIDIA 48 GB | merged weights (FP8, `MAX_LEN=2000`); with local voice, set `STT_MODEL=parakeet` (CPU) or hosted STT |
 | Linux, NVIDIA 24 GB | 4-bit W4A16 model local; it asks for hosted speech |
 | smaller, an Intel Mac, Linux without NVIDIA | it says how to point `MODEL_BASE_URL` at a hosted model and pick hosted speech; the room server, agent and page still run here |
 | Windows | in WSL2 (Ubuntu), the same command |
@@ -105,13 +106,13 @@ The web server prints an `InsecureKeyLengthWarning` for each token: that is the 
 
 The same one command, `./up.sh`. You need the NVIDIA driver (`nvidia-smi` works); `./up.sh` installs uv and `livekit-server` if missing. Nothing else is installed by hand: `serve/vllm.sh` and `serve/speech.sh` make their own Python environments with uv (vLLM 0.31.0; PyTorch 2.9.1 with CUDA 12.8 wheels for the voice).
 
-On one GPU the model and local speech share the card: vLLM takes `GPU_MEM` of it (default 0.80; set it in `.env`, as `TP`), and local speech takes the rest: Breeze TTS 2 took up to 8.25 GiB on an A40 and Qwen3-ASR 0.6B adds about 1.9 GB of weights (set `STT_MODEL=parakeet` to keep speech to text on the CPU instead). `MAX_LEN` (default 16384) is the longest call in tokens; the FP8 weights take 30.6 GiB, and what is left after local speech holds the calls.
+On one GPU the model and local speech share the card: vLLM takes `GPU_MEM` of it (default 0.80; set it in `.env`, as `TP`), and local speech takes the rest: Breeze TTS 2 took up to 8.25 GiB on an A40 and Qwen3-ASR 0.6B adds about 1.9 GB of weights plus activations (`1.7b` adds ~4.7 GB of weights; set `STT_MODEL=parakeet` to keep speech to text on the CPU instead). `MAX_LEN` (default 16384) is the longest call in tokens; the FP8 weights take 30.6 GiB, and what is left after local speech holds the calls. On an 80 GB card, FP8 + Breeze TTS 2 + Qwen3-ASR 0.6B fit together (1.7B is tighter; lower `GPU_MEM` if needed). On a 48 GB card, FP8 + Breeze TTS 2 already peaked at 44.3 GiB with CPU Parakeet, so `./up.sh` refuses local GPU Qwen3-ASR alongside FP8 + local voice before downloading and asks for `STT_MODEL=parakeet` or hosted speech.
 
 | GPU memory | build | `.env` | measured (one GPU, a RunPod pod, Dec 2026) |
 |---|---|---|---|
-| 80 GB (A100, H100) | merged weights, FP8 at load | as the example | A100 SXM 80 GB: a 13-minute call, 82 of 82 caller lines answered, reply gap median 1.83 s (max 2.96 s), first audio from the voice 0.21 s, GPU peak 71.2 GiB; room for 35,148 tokens of calls (2.1 full-length calls) |
-| 48 GB (A40, A6000, L40S) | merged weights, FP8 at load | `MAX_LEN=2000` on Ampere (A40, A6000): only ~1.7 GiB is left for the calls, ~2,000 tokens, about 10-15 turns | A40 48 GB: a 3-minute call, 15 of 15 answered, reply gap median 2.17 s (max 4.21 s), first audio 0.20-0.27 s, GPU peak 44.3 GiB. An L40S (FP8 cache) holds about twice as much, not measured |
-| 24 GB (RTX 4090, 3090, A10) | 4-bit W4A16 (`ego-ai/Gemma-4-31B-Persona-Voice-W4A16`) with hosted speech, or GGUF Q4_K_M in llama.cpp | `GPU_MEM=0.95`, `TTS_PROVIDER` and `STT_PROVIDER` hosted | the model alone (RTX PRO 6000 held to 22.9 GiB): weights 17.4 GiB, 12,966 tokens of context with one call at a time (`--max-num-seqs 1`); a whole call on a 24 GB card not measured |
+| 80 GB (A100, H100) | merged weights, FP8 at load | as the example (Qwen3-ASR 0.6B fits on GPU alongside FP8 + Breeze; `STT_MODEL=1.7b` is tighter — lower `GPU_MEM` if needed) | A100 SXM 80 GB: a 13-minute call, 82 of 82 caller lines answered, reply gap median 1.83 s (max 2.96 s), first audio from the voice 0.21 s, GPU peak 71.2 GiB (measured with CPU Parakeet; leaves ~8 GiB headroom for Qwen3-ASR 0.6B); room for 35,148 tokens of calls (2.1 full-length calls) |
+| 48 GB (A40, A6000, L40S) | merged weights, FP8 at load | `MAX_LEN=2000`, plus `STT_MODEL=parakeet` (CPU fallback) or hosted STT when using local voice (or hosted TTS to keep Qwen3-ASR on GPU) | A40 48 GB (with CPU Parakeet + Breeze TTS 2): a 3-minute call, 15 of 15 answered, reply gap median 2.17 s (max 4.21 s), first audio 0.20-0.27 s, GPU peak 44.3 GiB (no GPU headroom left for Qwen3-ASR 0.6B/1.7B alongside local TTS; ~1.7 GiB left for ~2,000 tokens). An L40S (FP8 cache) holds about twice as much context, not measured |
+| 24 GB (RTX 4090, 3090, A10) | 4-bit W4A16 (`ego-ai/Gemma-4-31B-Persona-Voice-W4A16`) with hosted speech, or GGUF Q4_K_M in llama.cpp | `GPU_MEM=0.95`, `TTS_PROVIDER` and `STT_PROVIDER` hosted (or `STT_MODEL=parakeet` CPU fallback with hosted TTS) | the model alone (RTX PRO 6000 held to 22.9 GiB): weights 17.4 GiB, 12,966 tokens of context with one call at a time (`--max-num-seqs 1`); a whole call on a 24 GB card not measured |
 
 First start on those pods: the model ready in 90-283 s (it compiles once), the speech server in 50-161 s (it downloads 8 GB the first time).
 
@@ -144,7 +145,7 @@ Create a project at https://cloud.livekit.io. Put its URL (`wss://<project>.live
 | `STT_PROVIDER` | `local` (default), `deepgram`, `openai`, `openai-compatible` | none, `DEEPGRAM_API_KEY`, `OPENAI_API_KEY`, or `STT_BASE_URL` + `STT_API_KEY` |
 | `TTS_PROVIDER` | `local` (default), `cartesia`, `elevenlabs`, `openai`, `openai-compatible` | none, `CARTESIA_API_KEY`, `ELEVEN_API_KEY`, `OPENAI_API_KEY`, or `TTS_BASE_URL` + `TTS_API_KEY` |
 
-`STT_MODEL`, `STT_LANGUAGE`, `TTS_MODEL` and `TTS_VOICE` pick a model, language hint, and voice. For `STT_PROVIDER=local`, `STT_MODEL` defaults to Qwen3-ASR 0.6B (`1.7b` selects Qwen3-ASR 1.7B, any HF repo id works, and `parakeet` opts into the CPU-only Parakeet TDT 0.6B v3 int8 ONNX fallback); `STT_LANGUAGE` defaults to auto language detection across 52+ languages (`auto` or blank), or accepts an ISO code (`en`, `es`, `fr`, `de`, `zh`, `ja`, `ar`, `tr`, `ru`, ...). For hosted providers, blank means the plugin's default; pick a voice from your provider's voice library.
+`STT_MODEL`, `STT_LANGUAGE`, `TTS_MODEL` and `TTS_VOICE` pick a model, language hint, and voice. For `STT_PROVIDER=local`, `STT_MODEL` defaults to Qwen3-ASR 0.6B (`1.7b` selects Qwen3-ASR 1.7B, any compatible Qwen3-ASR Hugging Face repo id for your engine works — MLX on Apple Silicon, transformers/bf16 on CUDA — and `parakeet` opts into the CPU-only Parakeet TDT 0.6B v3 int8 ONNX fallback); `STT_LANGUAGE` defaults to auto language detection across 52+ languages (`auto` or blank), or accepts an ISO code (`en`, `es`, `fr`, `de`, `zh`, `ja`, `ar`, `tr`, `ru`, ...). For hosted providers, blank means the plugin's default; pick a voice from your provider's voice library.
 `openai-compatible` speech to text is any server with OpenAI's `/v1/audio/transcriptions` (a self-hosted Whisper, for example). The agent sends each turn's audio after the caller stops.
 
 ### The local speech server

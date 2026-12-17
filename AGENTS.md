@@ -36,8 +36,10 @@ from `.env.example` on first run; the shell environment wins over `.env`.
    voice) is asked for on its own. No terminal and no `ACCEPT_LICENCES=1`: exit code 2, nothing downloaded.
 2. Installs `uv` (`curl -LsSf https://astral.sh/uv/install.sh | sh`) if missing, then makes `.venv` (about 0.4 GB).
 3. Picks the model build: Mac 64 GB+ 6-bit MLX (24.9 GB), 48 GB 4-bit MLX (17.3 GB); NVIDIA 70 GB+ merged weights
-   (62.5 GB, FP8 at load), 44 GB+ the same with `MAX_LEN=2000`, 22 GB+ W4A16 (19.1 GB, hosted speech only). Smaller,
-   or not an Apple Silicon Mac and no NVIDIA GPU: it stops and says how to use a hosted model and hosted speech instead.
+   (62.5 GB, FP8 at load), 44 GB+ the same with `MAX_LEN=2000` (with local voice, needs `STT_MODEL=parakeet` CPU fallback
+   or hosted STT because FP8 + Breeze already peaked at 44.3 GiB), 22 GB+ W4A16 (19.1 GB, hosted speech or CPU Parakeet +
+   hosted TTS). Smaller, or not an Apple Silicon Mac and no NVIDIA GPU: it stops and says how to use a hosted model and
+   hosted speech instead.
 4. Checks free disk against the downloads it lists (speech: Qwen3-ASR 0.6B 1.01 GB on Mac / 1.88 GB on NVIDIA, or
    optional Parakeet CPU fallback 0.67 GB; voice: Breeze TTS 2 3.0 GB on a Mac, 7.7 GB on NVIDIA; `aiden` 2.5 GB) before
    any of them starts.

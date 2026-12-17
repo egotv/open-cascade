@@ -2,7 +2,7 @@ import logging
 import re
 import pytest
 from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, HELLO, LOCAL_URL, DEFAULT_PROMPT, NEXT_WORD, SPOKEN, config,
-                         is_parakeet_stt, nudge, platform, size_note, stt_repo, system_prompt, turn_note)
+                         is_parakeet_stt, nudge, pick_weights, plan, platform, size_note, stt_repo, system_prompt, turn_note)
 
 KEYS = {"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia", "DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
 CFG = config(KEYS)
@@ -189,20 +189,65 @@ def test_agent_make_stt_language_wiring(monkeypatch):
     local_es = agent.make_stt(config({"STT_LANGUAGE": "es"}))
     assert local_es._opts.detect_language is False and local_es._opts.languages == ["es"]
 
+    # Cantonese hints normalize to 'yue' so LiveKit openai.STT does not strip zh-HK -> zh
+    from livekit.plugins.openai import stt as lk_openai_stt
+    for cantonese in ("zh-HK", "zh_HK", "zh-yue", "zh_yue", "cantonese", "yue"):
+        local_yue = agent.make_stt(config({"STT_LANGUAGE": cantonese}))
+        assert local_yue._opts.languages == ["yue"]
+        assert lk_openai_stt._transcription(local_yue._opts).language == "yue"
+
     # openai hosted
     oa_auto = agent.make_stt(config({"STT_PROVIDER": "openai", "OPENAI_API_KEY": "k", "STT_LANGUAGE": "auto"}))
     assert oa_auto._opts.detect_language is True
     oa_fr = agent.make_stt(config({"STT_PROVIDER": "openai", "OPENAI_API_KEY": "k", "STT_LANGUAGE": "fr"}))
     assert oa_fr._opts.languages == ["fr"]
+    oa_yue = agent.make_stt(config({"STT_PROVIDER": "openai", "OPENAI_API_KEY": "k", "STT_LANGUAGE": "zh-HK"}))
+    assert oa_yue._opts.languages == ["yue"]
 
-    # deepgram hosted
+    # deepgram hosted (keeps regional tags like zh-HK untouched)
     dg_auto = agent.make_stt(config({"STT_PROVIDER": "deepgram", "DEEPGRAM_API_KEY": "k", "STT_LANGUAGE": "auto"}))
     assert dg_auto._opts.language == "multi"
     dg_de = agent.make_stt(config({"STT_PROVIDER": "deepgram", "DEEPGRAM_API_KEY": "k", "STT_LANGUAGE": "de"}))
     assert dg_de._opts.language == "de"
+    dg_hk = agent.make_stt(config({"STT_PROVIDER": "deepgram", "DEEPGRAM_API_KEY": "k", "STT_LANGUAGE": "zh-HK"}))
+    assert dg_hk._opts.language == "zh-HK"
 
     # openai-compatible
     compat_auto = agent.make_stt(config({"STT_PROVIDER": "openai-compatible", "STT_BASE_URL": "http://x/v1", "STT_LANGUAGE": "auto"}))
     assert compat_auto._opts.detect_language is True
     compat_tr = agent.make_stt(config({"STT_PROVIDER": "openai-compatible", "STT_BASE_URL": "http://x/v1", "STT_LANGUAGE": "tr"}))
     assert compat_tr._opts.languages == ["tr"]
+
+
+def test_nvidia_48gb_and_24gb_vram_budget():
+    """48 GB rejects local FP8 + local TTS + GPU Qwen3-ASR (0.6b & 1.7b) before downloading; parakeet or hosted speech passes."""
+    for env in ({}, {"STT_MODEL": "0.6b"}, {"STT_MODEL": "1.7b"}):
+        weights, _, _, stop = plan(env, "cuda", 0, 45, 500, lambda r: False)
+        assert weights is None and stop is not None
+        assert "STT_MODEL=parakeet" in stop and "STT_PROVIDER=deepgram" in stop
+
+    # 48 GB passes with CPU Parakeet fallback, hosted STT, hosted TTS, or full hosted speech
+    for env in (
+        {"STT_MODEL": "parakeet"},
+        {"STT_PROVIDER": "deepgram", "DEEPGRAM_API_KEY": "k"},
+        {"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"},
+        KEYS,
+    ):
+        weights, _, exports, stop = plan(env, "cuda", 0, 45, 500, lambda r: False)
+        assert weights == "ego-ai/Gemma-4-31B-Persona-Voice" and exports == {"MAX_LEN": "2000"} and stop is None
+
+    # 80 GB fits local FP8 + local TTS + Qwen3-ASR (0.6b default and 1.7b)
+    for env in ({}, {"STT_MODEL": "1.7b"}):
+        weights, _, _, stop = plan(env, "cuda", 0, 80, 500, lambda r: False)
+        assert weights == "ego-ai/Gemma-4-31B-Persona-Voice" and stop is None
+
+    # 24 GB rejects GPU Qwen3-ASR even with hosted TTS, but allows CPU Parakeet + hosted TTS
+    assert plan({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"}, "cuda", 0, 24, 500, lambda r: False)[0] is None
+    w24, _, exp24, stop24 = plan(
+        {"STT_MODEL": "parakeet", "TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"}, "cuda", 0, 24, 500, lambda r: False
+    )
+    assert w24 == "ego-ai/Gemma-4-31B-Persona-Voice-W4A16" and exp24 == {"GPU_MEM": "0.95"} and stop24 is None
+
+    # Backward-compatible direct pick_weights calls
+    assert pick_weights("cuda", 0, 45, True)[0] == "merged"
+    assert pick_weights("cuda", 0, 45, True, gpu_stt=True)[0] is None

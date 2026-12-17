@@ -21,9 +21,18 @@ tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(url).read())).extractall(
 os.rename(sys.argv[1] + ".tmp/breeze-tts-a43d19e718b322e1cb3b2aa66f6d37d7945f4b21", sys.argv[1])' "$code"
     asr=$HOME/.cache/open-cascade/qwen-asr-0.0.6
     if [ ! -d "$asr/qwen_asr" ]; then
-      rm -rf "$asr.tmp"
-      uv pip install --python 3.12 --target "$asr.tmp" --no-deps qwen-asr==0.0.6
-      mv "$asr.tmp" "$asr"
+      mkdir -p "$(dirname "$asr")"
+      tmp=$(mktemp -d "${asr}.tmp.XXXXXX")
+      trap 'rm -rf "$tmp"' EXIT INT TERM HUP
+      uv pip install --python 3.12 --target "$tmp" --no-deps qwen-asr==0.0.6
+      uv run --no-project --python 3.12 python -c 'import os, sys
+try:
+    os.rename(sys.argv[1], sys.argv[2])
+except OSError:
+    if not os.path.isdir(os.path.join(sys.argv[2], "qwen_asr")):
+        raise' "$tmp" "$asr"
+      rm -rf "$tmp"
+      trap - EXIT INT TERM HUP
     fi
     export PYTHONPATH=$code:$asr${PYTHONPATH:+:$PYTHONPATH}
     set -- --with qwen-tts==0.1.1 --with nagisa==0.2.11 --with torch==2.9.1 --with torchaudio==2.9.1 --with soundfile --with huggingface-hub \

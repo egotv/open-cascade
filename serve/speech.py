@@ -62,10 +62,12 @@ VOICE = "mika"  # a clip in VOICES, or a CustomVoice speaker: aiden, ryan, seren
 RATE = 24000  # Breeze TTS 2 and Qwen3-TTS speak at 24 kHz, the agent's TTS_SAMPLE_RATE default
 # Separate single-thread pools keep each model on its own dedicated thread without local TTS stalling CPU Parakeet
 # during eager turns or barge-in. When both STT and TTS run on MLX, MLX_LOCK serializes individual Metal calls
-# (each STT request and each streamed TTS chunk) so Metal encoders never race and unified memory stays flat.
+# (each STT request and each streamed TTS chunk) so Metal encoders never race and unified memory stays flat, while
+# TTS_STREAM_LOCK serializes full MLX TTS stream lifetimes so concurrent TTS streams never interleave decoder state.
 STT_WORKER = ThreadPoolExecutor(1, thread_name_prefix="stt")
 TTS_WORKER = ThreadPoolExecutor(1, thread_name_prefix="tts")
 MLX_LOCK = threading.Lock()
+TTS_STREAM_LOCK = threading.Lock()
 
 
 def pcm(audio):
@@ -106,10 +108,13 @@ def resolve_stt(engine, name="", backend=None):
 
 def _decode_wav(wav_bytes):
     """16-bit PCM WAV bytes -> (mono float32 audio in [-1, 1], sample_rate)."""
-    with wave.open(io.BytesIO(wav_bytes)) as w:
-        rate, channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
-        frames = w.readframes(w.getnframes())
-    if width != 2:
+    try:
+        with wave.open(io.BytesIO(wav_bytes)) as w:
+            rate, channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+            frames = w.readframes(w.getnframes())
+    except (wave.Error, EOFError, ValueError, OSError, TypeError):
+        raise ValueError("send 16-bit WAV") from None
+    if width != 2 or rate <= 0 or channels < 1 or len(frames) % (2 * channels) != 0:
         raise ValueError("send 16-bit WAV")
     audio = np.frombuffer(frames, np.int16).reshape(-1, channels).mean(axis=1).astype(np.float32) / 32768
     return audio, rate
@@ -152,15 +157,28 @@ def _resample(audio, src_rate, dst_rate=STT_RATE):
     return np.interp(x_new, x_old, audio).astype(np.float32)
 
 
-def _locked_iter(gen, lock):
-    """Yield items from a generator, holding lock only across each next() step so MLX STT can slip between TTS chunks."""
-    it = iter(gen)
-    while True:
+def _locked_iter(gen, lock, stream_lock=None):
+    """Yield items from a generator (or zero-arg factory), holding lock only across each step so MLX STT can slip
+    between TTS chunks. When stream_lock is given, hold it for the whole stream lifetime so concurrent TTS streams
+    never interleave stateful decoder state."""
+    if stream_lock is not None:
+        stream_lock.acquire()
+    it = None
+    try:
         with lock:
-            item = next(it, None)
-        if item is None:
-            return
-        yield item
+            it = iter(gen() if callable(gen) else gen)
+        while True:
+            with lock:
+                item = next(it, None)
+            if item is None:
+                return
+            yield item
+    finally:
+        if it is not None and hasattr(it, "close"):
+            with lock:
+                it.close()
+        if stream_lock is not None:
+            stream_lock.release()
 
 
 def _load_parakeet(model_id):
@@ -261,8 +279,16 @@ def load_breeze(engine, name):
 
         def make(text, clip, ref_text, instructions):
             ref = {"instruct": instructions, "cfg_scale": 4.0} if instructions else {"ref_audio": clip + ".wav", "ref_text": ref_text}
-            for r in _locked_iter(model.generate(text=text, stream=True, streaming_interval=0.32, **ref), MLX_LOCK):
-                yield pcm(r.audio)
+            it = _locked_iter(
+                lambda: model.generate(text=text, stream=True, streaming_interval=0.32, **ref),
+                MLX_LOCK,
+                TTS_STREAM_LOCK,
+            )
+            try:
+                for r in it:
+                    yield pcm(r.audio)
+            finally:
+                it.close()
     else:  # the maker's code (github.com/breezeblue-ai/breeze-tts, not on PyPI): speech.sh puts it on PYTHONPATH
         from pathlib import Path
         from huggingface_hub import snapshot_download
@@ -328,11 +354,16 @@ def load_tts(engine, name, voice):
 
         def speak(text, voice, instructions=""):
             preset(voice, instructions)
-            for r in _locked_iter(
-                model.generate(text=text, voice=voice, lang_code="auto", stream=True, streaming_interval=0.32),
+            it = _locked_iter(
+                lambda: model.generate(text=text, voice=voice, lang_code="auto", stream=True, streaming_interval=0.32),
                 MLX_LOCK,
-            ):
-                yield pcm(r.audio)
+                TTS_STREAM_LOCK,
+            )
+            try:
+                for r in it:
+                    yield pcm(r.audio)
+            finally:
+                it.close()
         return speak
     import torch
     from qwen_tts import Qwen3TTSModel
@@ -346,29 +377,38 @@ def load_tts(engine, name, voice):
     return speak
 
 
-def _call_transcribe(transcribe, wav_bytes, language):
-    sig = inspect.signature(transcribe)
-    params = list(sig.parameters.values())
-    accepts_lang = (
-        len(params) >= 2
-        or any(p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) for p in params)
-        or "language" in sig.parameters
-    )
-    return transcribe(wav_bytes, language) if accepts_lang else transcribe(wav_bytes)
+def _bind_transcribe(transcribe):
+    """Resolve transcribe's calling convention once at app startup so positional, keyword-only `language`,
+    *args/**kwargs, and 1-arg test fakes all work cleanly without per-request introspection."""
+    params = list(inspect.signature(transcribe).parameters.values())
+    positional = [p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    has_var_pos = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+    lang_param = next((p for p in params if p.name == "language"), None)
+    if lang_param is not None and lang_param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
+        return lambda wav_bytes, language: transcribe(wav_bytes, language=language)
+    if len(positional) >= 2 or has_var_pos:
+        return lambda wav_bytes, language: transcribe(wav_bytes, language)
+    if has_var_kw:
+        return lambda wav_bytes, language: transcribe(wav_bytes, language=language)
+    return lambda wav_bytes, language: transcribe(wav_bytes)
 
 
 def app(transcribe, speak):
     run = asyncio.get_running_loop().run_in_executor
+    call_transcribe = _bind_transcribe(transcribe) if transcribe else None
+    tts_lock = asyncio.Lock()
 
     async def transcriptions(request):
         form = await request.post()
         file_field = form.get("file")
-        if file_field is None:
+        file_obj = getattr(file_field, "file", None)
+        if file_obj is None or not callable(getattr(file_obj, "read", None)):
             return web.Response(status=400, text="missing file field")
         lang_field = form.get("language")
         language = lang_field if isinstance(lang_field, str) else None
         try:
-            text = await run(STT_WORKER, _call_transcribe, transcribe, file_field.file.read(), language)
+            text = await run(STT_WORKER, call_transcribe, file_obj.read(), language)
         except ValueError as e:
             return web.Response(status=400, text=str(e))
         return web.json_response({"text": text})
@@ -378,18 +418,23 @@ def app(transcribe, speak):
         voice, instructions = body.get("voice"), body.get("instructions")
         if not all(v is None or isinstance(v, str) for v in (voice, instructions)):
             return web.Response(status=400, text="voice and instructions must be strings")
-        chunks = iter(speak(body["input"], voice or VOICE, instructions or ""))
-        try:  # the first chunk before the 200: an unknown voice is an error the agent sees, not silence
-            chunk = await run(TTS_WORKER, next, chunks, None)
-        except ValueError as e:
-            return web.Response(status=400, text=str(e))
-        out = web.StreamResponse(headers={"Content-Type": "audio/pcm"})
-        await out.prepare(request)
-        while chunk is not None:
-            await out.write(chunk)
-            chunk = await run(TTS_WORKER, next, chunks, None)
-        await out.write_eof()
-        return out
+        async with tts_lock:
+            chunks = iter(speak(body["input"], voice or VOICE, instructions or ""))
+            try:
+                try:  # the first chunk before the 200: an unknown voice is an error the agent sees, not silence
+                    chunk = await run(TTS_WORKER, next, chunks, None)
+                except ValueError as e:
+                    return web.Response(status=400, text=str(e))
+                out = web.StreamResponse(headers={"Content-Type": "audio/pcm"})
+                await out.prepare(request)
+                while chunk is not None:
+                    await out.write(chunk)
+                    chunk = await run(TTS_WORKER, next, chunks, None)
+                await out.write_eof()
+                return out
+            finally:
+                if hasattr(chunks, "close"):
+                    await asyncio.shield(run(TTS_WORKER, chunks.close))
 
     async def health(request):
         return web.Response(text="ok")
@@ -403,8 +448,7 @@ def app(transcribe, speak):
     return a
 
 
-async def main():
-    global VOICE
+def parse_args(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--engine", choices=("mlx", "cuda", "cpu"), required=True)
     p.add_argument("--stt", nargs="?", const="",
@@ -414,7 +458,15 @@ async def main():
     p.add_argument("--tts", nargs="?", const="", help="voice weights: id or folder (blank: BREEZE for a voice in voices/, else TTS)")
     p.add_argument("--voice", default="", help=f"the voice served (blank: {VOICE})")
     p.add_argument("--port", type=int, default=8301)
-    a = p.parse_args()
+    a = p.parse_args(argv)
+    if a.stt is None and a.stt_backend is not None:
+        a.stt = ""
+    return a
+
+
+async def main():
+    global VOICE
+    a = parse_args()
     VOICE = a.voice.strip() or VOICE
     loop = asyncio.get_running_loop()
     transcribe = a.stt is not None and await loop.run_in_executor(STT_WORKER, load_stt, a.engine, a.stt, a.stt_backend)
