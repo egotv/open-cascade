@@ -112,7 +112,7 @@ def nudge(session, said, log, hang_up):
 DEFAULTS = {
     "MODEL_BASE_URL": "http://127.0.0.1:8000/v1", "MODEL_API_KEY": "none", "MODEL_NAME": "call",
     "MODEL_TEMPERATURE": "0.9", "MODEL_EXTRA_BODY": '{"chat_template_kwargs": {"enable_thinking": false}}',
-    "STT_PROVIDER": "local", "STT_MODEL": "", "STT_BASE_URL": "", "STT_API_KEY": "",
+    "STT_PROVIDER": "local", "STT_MODEL": "", "STT_LANGUAGE": "", "STT_BASE_URL": "", "STT_API_KEY": "",
     "TTS_PROVIDER": "local", "TTS_MODEL": "", "TTS_VOICE": "", "TTS_BASE_URL": "", "TTS_API_KEY": "",
     "TTS_FORM": "json", "TTS_SAMPLE_RATE": "24000",
     "PROMPT_FILE": "", "SPEECH_SECTION": "0", "SIZE_NOTE": "1", "HELLO_NOTE": "1", "GOODBYE_NOTE": "1",
@@ -164,9 +164,9 @@ def platform(system, machine, nvidia):
 # The published builds ./up.sh picks from when MODEL_WEIGHTS is blank, with their download size in GB (README, MODEL_WEIGHTS)
 BUILDS = {"mlx-4bit": ("ego-ai/Gemma-4-31B-Persona-Voice-mlx-4bit", 17.3), "mlx-6bit": ("ego-ai/Gemma-4-31B-Persona-Voice-mlx-6bit", 24.9),
           "merged": ("ego-ai/Gemma-4-31B-Persona-Voice", 62.5), "W4A16": ("ego-ai/Gemma-4-31B-Persona-Voice-W4A16", 19.1)}
-# download sizes of the local speech models in GB (serve/speech.sh): Parakeet; Breeze TTS 2 on a Mac (4-bit), on NVIDIA (bf16);
-# a Qwen3-TTS preset voice
-SPEECH_GB = {"stt": 0.67, "mlx": 3.0, "cuda": 7.7, "preset": 2.5}
+# download sizes of the local speech models in GB (serve/speech.sh): Qwen3-ASR 0.6B (Mac 8-bit MLX / NVIDIA bf16),
+# optional Parakeet CPU fallback; Breeze TTS 2 on a Mac (4-bit), on NVIDIA (bf16); a Qwen3-TTS preset voice
+SPEECH_GB = {"stt": 1.01, "stt-cuda": 1.88, "parakeet": 0.67, "mlx": 3.0, "cuda": 7.7, "preset": 2.5}
 HOSTED_SPEECH = ("In .env set hosted speech: STT_PROVIDER=deepgram with DEEPGRAM_API_KEY, and TTS_PROVIDER=cartesia with "
                  "CARTESIA_API_KEY (or openai, elevenlabs; README, Choosing providers). Then ./up.sh again.")
 HOSTED = ("Run the model somewhere else and the rest here: in .env set MODEL_BASE_URL to any OpenAI-compatible /v1 endpoint "
@@ -174,11 +174,13 @@ HOSTED = ("Run the model somewhere else and the rest here: in .env set MODEL_BAS
           " The room server, the agent and the page still run on this computer.")
 
 
-def pick_weights(engine, mem_gb, gpu_gb, local_speech):
+def pick_weights(engine, mem_gb, gpu_gb, local_speech, gpu_stt=False, local_tts=None):
     """The build for this machine when MODEL_WEIGHTS is blank -> (BUILDS key, why, settings ./up.sh sets unless already set).
     Key None: no local route, and why says what to do. engine: platform(); mem_gb: memory (a Mac); gpu_gb: the first GPU's
-    memory (NVIDIA); local_speech: STT_PROVIDER or TTS_PROVIDER is local. Limits: README, What Mac you need and the NVIDIA table."""
+    memory (NVIDIA); local_speech: STT_PROVIDER or TTS_PROVIDER is local; gpu_stt: local STT runs on the GPU (Qwen3-ASR,
+    not CPU Parakeet); local_tts: TTS_PROVIDER is local (defaults to local_speech when omitted). Limits: README."""
     mem, gpu = f"{mem_gb:.0f} GB of memory", f"GPU with {gpu_gb:.0f} GB"
+    tts = local_speech if local_tts is None else local_tts
     if engine == "mlx":
         if mem_gb >= 64:
             return "mlx-6bit", f"{mem}: room for the 6-bit build (a whole call peaks near 37 GB)", {}
@@ -193,23 +195,100 @@ def pick_weights(engine, mem_gb, gpu_gb, local_speech):
         if gpu_gb >= 70:
             return "merged", f"{gpu}: the merged weights, FP8 at load", {}
         if gpu_gb >= 44:  # a 48 GB card shows about 45 GiB
+            if gpu_stt and tts:
+                return None, (f"{gpu}: the merged FP8 model plus local voice already peaked at 44.3 GiB on an A40, "
+                              "leaving no room on the GPU for local Qwen3-ASR. Set STT_MODEL=parakeet in .env to run "
+                              "speech to text on the CPU (CC-BY-4.0), or use hosted speech: " + HOSTED_SPEECH), {}
             return "merged", f"{gpu}: the merged weights, FP8 at load, calls up to 2,000 tokens (about 1.7 GiB is left for them)", \
                 {"MAX_LEN": "2000"}
         if gpu_gb >= 22:
-            if local_speech:
-                return None, f"{gpu}: the 4-bit model fits, the local voice beside it does not. " + HOSTED_SPEECH, {}
+            if gpu_stt or tts:
+                return None, f"{gpu}: the 4-bit model fits, local GPU speech beside it does not. " + HOSTED_SPEECH, {}
             return "W4A16", f"{gpu}: the 4-bit W4A16 build", {"GPU_MEM": "0.95"}
         return None, f"{gpu}: too little for the model (the 4-bit build is 17.4 GiB of weights). " + HOSTED, {}
     return None, HOSTED, {}
 
 
 # what serve/speech.sh downloads on first start: (Hugging Face repo, GB)
-STT_REPO = ("istupakov/parakeet-tdt-0.6b-v3-onnx", 0.67)
+STT_REPO = {
+    "mlx": ("mlx-community/Qwen3-ASR-0.6B-8bit", 1.01),
+    "cuda": ("Qwen/Qwen3-ASR-0.6B", 1.88),
+    ("mlx", "1.7b"): ("mlx-community/Qwen3-ASR-1.7B-8bit", 2.47),
+    ("cuda", "1.7b"): ("Qwen/Qwen3-ASR-1.7B", 4.70),
+    "parakeet": ("istupakov/parakeet-tdt-0.6b-v3-onnx", 0.67),
+}
+STT_KNOWN_GB = {
+    "mlx-community/Qwen3-ASR-0.6B-8bit": 1.01,
+    "mlx-community/Qwen3-ASR-0.6B-4bit": 0.71,
+    "mlx-community/Qwen3-ASR-0.6B-bf16": 1.57,
+    "mlx-community/Qwen3-ASR-1.7B-8bit": 2.47,
+    "mlx-community/Qwen3-ASR-1.7B-4bit": 1.61,
+    "Qwen/Qwen3-ASR-0.6B": 1.88,
+    "Qwen/Qwen3-ASR-1.7B": 4.70,
+    "istupakov/parakeet-tdt-0.6b-v3-onnx": 0.67,
+}
 VOICE_REPO = {("mlx", "breeze"): ("mlx-community/Breeze-TTS-2-mlx-4bit", 3.0), ("cuda", "breeze"): ("BreezeBlue/Breeze-TTS-2", 7.7),
               ("mlx", "preset"): ("mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16", 2.5),
               ("cuda", "preset"): ("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", 2.5)}
 ENVS_GB = {"mlx": 1, "cuda": 10}  # ponytail: rough size of the Python environments uv makes on first run (vLLM, PyTorch), not measured
 LOCAL_MODEL_URLS = ("", "http://127.0.0.1:8000/v1", "http://127.0.0.1:8201/v1")
+
+
+def is_parakeet_stt(model):
+    low = (model or "").strip().lower()
+    return low in ("parakeet", "nemo-parakeet-tdt-0.6b-v3") or low.startswith("nemo-parakeet")
+
+
+def is_breeze_model(model):
+    return "breeze" in (model or "").strip().lower()
+
+
+KNOWN_BUILD_BY_REPO = {repo: key for key, (repo, _) in BUILDS.items()}
+
+
+def _check_known_build(build_key, engine, mem_gb, gpu_gb, local_speech, gpu_stt=False, local_tts=None):
+    """Return a stop reason if a known published build does not fit the hardware with the chosen speech stack, else None."""
+    mem, gpu = f"{mem_gb:.0f} GB of memory", f"GPU with {gpu_gb:.0f} GB"
+    tts = local_speech if local_tts is None else local_tts
+    if engine == "cuda":
+        if build_key == "merged":
+            if gpu_gb < 44:
+                return f"{gpu}: too little for the merged FP8 build (needs at least 48 GB). " + HOSTED
+            if gpu_gb < 70 and gpu_stt and tts:
+                return (f"{gpu}: the merged FP8 model plus local voice already peaked at 44.3 GiB on an A40, "
+                        "leaving no room on the GPU for local Qwen3-ASR. Set STT_MODEL=parakeet in .env to run "
+                        "speech to text on the CPU (CC-BY-4.0), or use hosted speech: " + HOSTED_SPEECH)
+        elif build_key == "W4A16":
+            if gpu_gb < 22:
+                return f"{gpu}: too little for the model (the 4-bit build is 17.4 GiB of weights). " + HOSTED
+            if gpu_gb < 44 and (gpu_stt or tts):
+                return f"{gpu}: the 4-bit model fits, local GPU speech beside it does not. " + HOSTED_SPEECH
+    elif engine == "mlx":
+        if build_key == "mlx-6bit" and mem_gb < 64:
+            return f"{mem}: too little for the 6-bit build (a whole call peaks near 37 GB). " + HOSTED
+        if build_key == "mlx-4bit":
+            if mem_gb < 36:
+                return (f"{mem}: too little for the model here (17.6 GB of weights; macOS lets the GPU use about three "
+                        "quarters of memory). " + HOSTED)
+            if mem_gb < 48 and local_speech:
+                return (f"{mem}: the 4-bit model fits only with hosted speech (with local speech a call peaked at 29.7 GB, "
+                        "and macOS lets the GPU use about 28 GB of 36). " + HOSTED_SPEECH)
+    return None
+
+
+def stt_repo(engine, model=""):
+    """(engine, STT_MODEL) -> (Hugging Face repo, GB or None), or None when model is a local folder."""
+    raw = (model or "").strip()
+    low = raw.lower()
+    if is_parakeet_stt(raw):
+        return STT_REPO["parakeet"]
+    if low in ("", "qwen3-asr", "qwen3-asr-0.6b", "0.6b"):
+        return STT_REPO[engine]
+    if low in ("qwen3-asr-1.7b", "1.7b"):
+        return STT_REPO[(engine, "1.7b")]
+    if os.path.isdir(raw):
+        return None
+    return (raw, STT_KNOWN_GB.get(raw))
 
 
 def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
@@ -220,15 +299,22 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
     weights = (env.get("MODEL_WEIGHTS") or "").strip()
     local_model = (env.get("MODEL_BASE_URL") or "").strip() in LOCAL_MODEL_URLS
     stt, tts = cfg["STT_PROVIDER"] == "local", cfg["TTS_PROVIDER"] == "local"
+    cpu_parakeet_only = stt and is_parakeet_stt(cfg["STT_MODEL"]) and not local_model and not tts
     lines, exports, get = [], {}, []
-    if (local_model or stt or tts) and not engine:
+    if (local_model or stt or tts) and not engine and not cpu_parakeet_only:
         return None, lines, {}, ("This computer is neither an Apple Silicon Mac nor has an NVIDIA GPU (nvidia-smi), so the "
                                  "model and the local speech cannot run here. " + HOSTED)
     if local_model:
+        gpu_stt = stt and not is_parakeet_stt(cfg["STT_MODEL"])
         if weights:
+            known_key = KNOWN_BUILD_BY_REPO.get(weights)
+            if known_key:
+                why = _check_known_build(known_key, engine, mem_gb, gpu_gb, stt or tts, gpu_stt=gpu_stt, local_tts=tts)
+                if why:
+                    return None, lines, {}, why
             lines.append(f"model: {weights} (MODEL_WEIGHTS)")
         else:
-            key, why, exports = pick_weights(engine, mem_gb, gpu_gb, stt or tts)
+            key, why, exports = pick_weights(engine, mem_gb, gpu_gb, stt or tts, gpu_stt=gpu_stt, local_tts=tts)
             if not key:
                 return None, lines, {}, why
             weights = BUILDS[key][0]
@@ -237,10 +323,15 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
         if not os.path.isdir(weights):
             get.append((weights, {w: gb for w, gb in BUILDS.values()}.get(weights)))
     if stt:
-        get.append(STT_REPO)
+        repo = stt_repo(engine, cfg["STT_MODEL"])
+        if repo:
+            get.append(repo)
     if tts:
         voice = (cfg["TTS_VOICE"] or "mika").lower()
         kind = "breeze" if (KIT.parent / "serve" / "voices" / f"{voice}.wav").exists() else "preset"
+        if kind == "preset" and is_breeze_model(cfg["TTS_MODEL"]):
+            return None, lines, {}, (f"TTS_MODEL={cfg['TTS_MODEL']} is Breeze TTS 2, which requires a clip voice "
+                                     f"(such as mika), not preset voice {voice!r}.")
         get.append((cfg["TTS_MODEL"], None) if cfg["TTS_MODEL"] else VOICE_REPO[engine, kind])
     get = [(repo, gb) for repo, gb in get if not cached(repo)]
     if get:

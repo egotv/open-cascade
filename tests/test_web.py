@@ -85,19 +85,19 @@ def test_make_a_voice_from_a_clip_then_call_with_it(site, tmp_path):
     port, asked = site
     assert json.loads(call(port, "GET", "/voices")[1]) == {"voices": ["mika"], "default": "mika", "maker": True}
     wav = base64.b64encode(clip(10)).decode()
-    good = {"name": "Kris-1", "consent": True, "words": " Hey,  it's me. ", "wav": wav}
+    good = {"name": "Caller-1", "consent": True, "words": " Hey,  it's me. ", "wav": wav}
     assert call(port, "POST", "/voices", {**good, "consent": False})[0] == 400  # no tick, no voice
-    assert call(port, "POST", "/voices", good) == (200, b'{"name": "kris-1"}')
-    assert (tmp_path / "kris-1.txt").read_text() == "Hey, it's me.\n" and (tmp_path / "kris-1.wav").read_bytes() == clip(10)
-    assert json.loads(call(port, "GET", "/voices")[1])["voices"] == ["kris-1", "mika"]
+    assert call(port, "POST", "/voices", good) == (200, b'{"name": "caller-1"}')
+    assert (tmp_path / "caller-1.txt").read_text() == "Hey, it's me.\n" and (tmp_path / "caller-1.wav").read_bytes() == clip(10)
+    assert json.loads(call(port, "GET", "/voices")[1])["voices"] == ["caller-1", "mika"]
     assert call(port, "POST", "/voices", good)[0] == 400  # the name is taken
-    code, body = call(port, "GET", "/voices/kris-1/sample")
-    assert code == 200 and body[:4] == b"RIFF" and asked[-1][1] == "kris-1"
-    req = urllib.request.Request(f"http://127.0.0.1:{port}/token", json.dumps({"voice": "kris-1"}).encode(), method="POST")
+    code, body = call(port, "GET", "/voices/caller-1/sample")
+    assert code == 200 and body[:4] == b"RIFF" and asked[-1][1] == "caller-1"
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/token", json.dumps({"voice": "caller-1"}).encode(), method="POST")
     claims = json.loads(base64.urlsafe_b64decode(json.loads(urllib.request.urlopen(req).read())["token"].split(".")[1] + "=="))
-    assert claims["attributes"] == {"voice": "kris-1"}
+    assert claims["attributes"] == {"voice": "caller-1"}
     assert call(port, "POST", "/token", {"voice": "nobody"})[0] == 400
-    assert call(port, "DELETE", "/voices/mika")[0] == 404 and call(port, "DELETE", "/voices/kris-1")[0] == 200
+    assert call(port, "DELETE", "/voices/mika")[0] == 404 and call(port, "DELETE", "/voices/caller-1")[0] == 200
     assert sorted(p.name for p in tmp_path.iterdir()) == ["mika.txt", "mika.wav"]
 
 

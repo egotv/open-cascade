@@ -65,15 +65,34 @@ class _Sentence(tts.ChunkedStream):
             raise APIConnectionError() from e
 
 
+_CANTONESE_HINTS = {"zh-hk", "zh-yue", "zh-hant-hk", "yue", "cantonese"}
+
+
+def _openai_stt_language(lang):
+    """Map Cantonese hints to ISO 639-3 'yue' before livekit-plugins-openai strips regional subtags (zh-HK -> zh)."""
+    key = lang.strip().lower().replace("_", "-")
+    return "yue" if key in _CANTONESE_HINTS else lang
+
+
 def make_stt(cfg):
-    p, model = cfg["STT_PROVIDER"], cfg["STT_MODEL"]
+    p, model, lang = cfg["STT_PROVIDER"], cfg["STT_MODEL"], cfg["STT_LANGUAGE"]
+    low = lang.lower()
     if p == "deepgram":
-        return deepgram.STT(**_set(model=model))
+        dg_lang = "multi" if low == "auto" else lang
+        return deepgram.STT(**_set(model=model, language=dg_lang))
+    oa_lang = _openai_stt_language(lang)
     if p == "openai":
-        return openai.STT(**_set(model=model))
-    # local (serve/speech.py) or your own server; each turn's audio goes out when the voice detector says speech ended
+        if low in ("auto", "multi"):
+            return openai.STT(**_set(model=model), detect_language=True)
+        return openai.STT(**_set(model=model, language=oa_lang))
+    # local (serve/speech.py) or your own server; each turn's audio goes out when the voice detector says speech ended.
+    # Local Qwen3-ASR defaults to auto language detection across 52+ languages when STT_LANGUAGE is blank or "auto".
+    if p == "local":
+        extra = {"detect_language": True} if low in ("", "auto", "multi") else {"language": oa_lang}
+    else:
+        extra = {"detect_language": True} if low in ("auto", "multi") else _set(language=oa_lang)
     return openai.STT(base_url=cfg["STT_BASE_URL"], api_key=cfg["STT_API_KEY"] or "none",
-                      model=model or ("local" if p == "local" else "whisper-1"), use_realtime=False)
+                      model=model or ("local" if p == "local" else "whisper-1"), use_realtime=False, **extra)
 
 
 def make_tts(cfg):

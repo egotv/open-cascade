@@ -29,14 +29,17 @@ This repo's own code is Apache-2.0 (`LICENSE`). It installs, downloads or calls 
 
 | Component | Licence | Notes |
 |---|---|---|
-| NVIDIA Parakeet TDT 0.6B v3 (`nvidia/parakeet-tdt-0.6b-v3`) and its ONNX export (`istupakov/parakeet-tdt-0.6b-v3-onnx`) | CC-BY-4.0 | Speech to text. Commercial use allowed; give credit to NVIDIA when you redistribute it |
-| onnx-asr | MIT | Runs Parakeet |
+| Qwen3-ASR 0.6B / 1.7B (`Qwen/Qwen3-ASR-0.6B`, `Qwen/Qwen3-ASR-1.7B`) and their MLX ports (`mlx-community/Qwen3-ASR-0.6B-8bit`, `mlx-community/Qwen3-ASR-1.7B-8bit`) | Apache-2.0 | Default local speech to text (52+ languages and dialects with auto language detection) |
+| qwen-asr | Apache-2.0 | Runs Qwen3-ASR on NVIDIA (`serve/speech.sh cuda`) |
+| nagisa | MIT | Dependency imported by `qwen-asr` on NVIDIA |
+| NVIDIA Parakeet TDT 0.6B v3 (`nvidia/parakeet-tdt-0.6b-v3`) and its ONNX export (`istupakov/parakeet-tdt-0.6b-v3-onnx`) | CC-BY-4.0 | Optional CPU-only speech to text fallback (`STT_MODEL=parakeet`). Commercial use allowed; give credit to NVIDIA when you redistribute it |
+| onnx-asr | MIT | Runs the optional Parakeet CPU fallback |
 | ONNX Runtime | MIT | |
 | Breeze TTS 2 weights (`BreezeBlue/Breeze-TTS-2`) and their MLX ports (`mlx-community/Breeze-TTS-2-mlx-4bit`, `-8bit`, `-mlx`) | BreezeBlue Research and Non-Commercial License 1.1 | The default local voice. Research and non-commercial use only, outputs included; a commercial licence is only from BreezeBlue (https://breezeblue.ai, contact@breeze.blue). "Breeze TTS 2 is licensed under the BreezeBlue Research and Non-Commercial License Agreement. Copyright (c) 2026 RESONIA, INC. All Rights Reserved." |
 | Breeze TTS 2 inference code (`github.com/breezeblue-ai/breeze-tts`, commit a43d19e7) | Apache-2.0 | Runs the default voice on NVIDIA; fetched by `serve/speech.sh cuda`. Its audio tokenizer code is based on Qwen3-TTS (Apache-2.0) |
 | `serve/voices/mika.wav` (and `mika.txt`, its words) | BreezeBlue Research and Non-Commercial License 1.1 (an output of Breeze TTS 2) | The default voice's reference clip, made with Breeze TTS 2 from a written description; no recording of a person |
 | Qwen3-TTS 12Hz CustomVoice 0.6B / 1.7B and the 12Hz speech tokenizer (`Qwen/...`, MLX ports `mlx-community/...`) | Apache-2.0 | The preset local voices (`TTS_VOICE=aiden`, ...) |
-| mlx-audio | MIT | Runs the voice (Breeze TTS 2 or a preset) on a Mac |
+| mlx-audio | MIT | Runs Qwen3-ASR and the local voice (Breeze TTS 2 or a preset) on a Mac |
 | qwen-tts | Apache-2.0 | Runs a preset voice on NVIDIA; Breeze TTS 2's code uses its audio tokenizer |
 | PyTorch | BSD-3-Clause | NVIDIA only |
 
