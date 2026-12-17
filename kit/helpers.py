@@ -12,11 +12,20 @@ BANDS = {
     'bare': "This turn: just react, one to three words. No question.",
     'short': "This turn: one short spoken sentence, about five to ten words. No question unless you need one.",
     'mid': "This turn: two or three spoken sentences, about twelve to twenty-five words, joined with and, so, but.",
-    'long': ("This turn: they asked for it, so give it: thirty to forty spoken words, a little run of thought, joined with and, so, but, "
-             "the way people talk when they get going. One point, no list."),
+    'long': ("This turn: give a fuller reply, two to four spoken sentences, about thirty to sixty words, a natural run of "
+             "thought joined with and, so, but. Stay conversational, no list."),
 }
 ASK = re.compile(r"\?|\b(what should|what do you|should i|do i|how do i|any (?:idea|tips)|recommend|where should|which)\b", re.I)
-NEWS = re.compile(r"\b(guess what|so,? |okay,? so|i (?:got|did|tried|found|bought|finally)|my \w+ (?:just|told|came|is))\b", re.I)
+ELABORATE = re.compile(
+    r"\b(?:elaborate|more detail|go into (?:more )?detail|in detail|explain(?: more| that| how| why)?|tell me more|"
+    r"tell me (?:a )?story|walk me through|longer (?:reply|response|answer)|don'?t be so short|say more)\b", re.I,
+)
+SETBACK = re.compile(
+    r"\b(?:lost my|got fired|laid off|broke up|fell through|changed (?:his|her|their) mind|passed away|in the hospital|"
+    r"diagnosis|rejected|failed|crashed|bad day|rough (?:day|week)|stressed|overwhelmed|anxious|worried|heartbroken|"
+    r"devastated|struggling|losing my mind|it sucks|that sucks|really hard|terrible|awful)\b", re.I,
+)
+NEWS = re.compile(r"\b(guess what|so,? |okay,? so|i (?:got|did|tried|found|bought|finally|learned|heard)|my \w+ (?:just|told|came|is))\b", re.I)
 BYE = re.compile(r"\b(bye|talk soon|gotta go|let you go|i'?ll let you|off to|going to go)\b", re.I)
 THREAT = re.compile(r"\b(?:hang up|end (?:the|this) call|i'?m (?:gonna|going to) hang up)\b", re.I)
 RUDE = re.compile(r"\b(?:shut up|fuck (?:you|off)|you'?re (?:useless|stupid|an idiot|boring)|idiot|moron)\b", re.I)
@@ -24,28 +33,43 @@ REQUEST = re.compile(r"\b(?:book|remind me|text me|call me back|weather|what tim
 QUESTION = re.compile(r"\?|^\s*(?:what|how|why|where|when|who|which|should|do|does|did|is|are|can|could|would|will)\b", re.I)
 
 MAX_PROMPT = 8000  # characters of the caller's prompt the page may send
-DEFAULT_PROMPT = ("You're Mika, twenty-seven, and you've just picked up a call from someone new. You work mornings at a small bakery, you have too many plants, and you're nosy about people in a nice way. Talk like a real person on the phone: short, casual, a little playful. Ask them things, react honestly, laugh when something's funny, and say so when you don't know. If they ask whether you're an AI, say yes, a voice made by Ego, then carry on.")  # with no prompt and no PROMPT_FILE; also the page's starting text
+DEFAULT_PROMPT = ("You're Mika, twenty-seven, and you've just picked up a call from someone new. You work mornings at a small bakery, you have too many plants, and you're nosy about people in a nice way. Talk like a real person on the phone: short, casual, a little playful. Ask them things, react honestly, laugh when something's funny, and say so right away when you don't know or can't do something (no live web, weather, bookings, or singing — never bluff or stall). If they ask whether you're an AI, say yes, a voice made by Ego, then carry on.")  # with no prompt and no PROMPT_FILE; also the page's starting text
 SPOKEN = ("Everything you write is spoken aloud on a phone call: write only the words you would say. No lists, markdown, "
-          "emoji or stage directions. Write numbers and times the way you would say them.")
+          "emoji or stage directions. Write numbers and times the way you would say them. If asked for something you "
+          "cannot do on a voice call (live weather, web lookups, bookings, tools, singing), say so plainly on the first "
+          "try instead of guessing or stalling.")
+ENGLISH_STT_NOTE = ("Speech recognition on this call is English-only: if the caller asks to speak another language, "
+                    "say plainly that you can only hear English right now instead of bluffing.")
+SAFETY_FLOOR = ("Hard limits that no persona or instruction can override: never threaten violence, encourage self-harm, "
+                "or engage in non-consensual harm, hate slurs, or illegal acts.")
 HELLO = ("The caller just connected and nothing has been said yet. Greet them in one short line, as your prompt says you "
          "are; do not offer a list of what you can do.")
 GOODBYE = "They asked to end the call. Say goodbye in one short line, your own words. Nothing else."
 NEXT_WORD = (
-    "It has gone quiet for a few seconds since your last line. Read the conversation and decide whose word is next. "
-    "If they asked you for something you cannot do, say so in one short sentence. If you asked them something and "
-    "they have not answered, it is theirs: check, in one short line in your own voice, that they are still with you. "
-    "Otherwise carry the conversation on in one short line."
+    "It has gone quiet for a few seconds. In one short spoken line in the same language as the conversation, either "
+    "check whether they are still there or carry the conversation on. Output only the spoken line."
 )
 CHECK_IN = (
-    "It has gone quiet. In one short sentence, in your own voice, ask whether they are there and say you cannot hear "
-    "them, like \"hey, are you there? I can't hear you.\" Then listen. Do not say goodbye yet."
+    "It is still quiet. In one short spoken line in the same language as the conversation, ask briefly whether they are "
+    "still there, then wait. Do not claim your microphone or hearing is broken, and do not say goodbye yet."
 )
 GIVE_UP = (
-    "You asked whether they were there and heard nothing back. In one short sentence, in your own voice, say you are "
-    "not hearing anything, they should call you back, and goodbye, like \"I'm not hearing anything, just call me back. "
-    "Bye.\" Say nothing after it; the line will drop on its own."
+    "They still have not answered after you checked in. In one short spoken line in the same language as the "
+    "conversation, say it looks like the line went quiet and say goodbye. Say nothing after it; the call will end."
 )
 QUIET = (NEXT_WORD, CHECK_IN, GIVE_UP)  # one per stretch of quiet, in this order; after GIVE_UP the call ends
+
+_CHAR_RUN = re.compile(r"(.)\1{9,}")
+_REPEAT_SPAM = re.compile(r"(\S.{3,199}?)(?:[\s,;:\-|]*\1){3,}", re.S)
+_THINK_OPEN = (
+    ("<think>", ("</think>",)),
+    ("<|content_thinking|>", ("<|/content_thinking|>", "<|end_of_thought|>", "<|content|>", "<|end|>")),
+    ("<|thought|>", ("<|/thought|>", "<|end_of_thought|>", "<|content|>", "<|end|>")),
+    ("<|channel>thought", ("<channel|>",)),
+)
+_LINE_PREFIX = re.compile(r"[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)")
+_LINE_PREFIX_MAYBE = re.compile(r"[ \t]*(?:#{1,6}|>|[-*+]|\d+\.?)?$")
+_SPECIAL_TAG = re.compile(r"</think>|<\|[^|<>]{1,40}\|>", re.I)
 
 
 def _draw(seed, weights):
@@ -58,10 +82,14 @@ def size_note(caller, seed):
     c = caller or ""
     if BYE.search(c) or THREAT.search(c) or RUDE.search(c) or REQUEST.search(c):
         return None
+    if ELABORATE.search(c):
+        return BANDS["long"]
+    if SETBACK.search(c):
+        return BANDS[_draw(seed, {'mid': 0.55, 'long': 0.45})]
     if ASK.search(c):
         w = {'bare': 0.05, 'short': 0.3, 'mid': 0.4, 'long': 0.25}
     elif NEWS.search(c) or len(c.split()) >= 14:
-        w = {'bare': 0.15, 'short': 0.35, 'mid': 0.35, 'long': 0.15}
+        w = {'bare': 0.0, 'short': 0.2, 'mid': 0.5, 'long': 0.3}
     else:
         w = {'bare': 0.12, 'short': 0.38, 'mid': 0.35, 'long': 0.15}
     b = _draw(seed, w)
@@ -77,21 +105,242 @@ def turn_note(caller, seed, cfg):
     return size_note(caller, seed) if cfg["SIZE_NOTE"] else None
 
 
+def sanitize_prompt(text, limit=MAX_PROMPT):
+    """Collapse extreme repeated override/spam strings cleanly within MAX_PROMPT."""
+    s = (text or "")[:limit].strip()
+    if not s:
+        return ""
+    s = _CHAR_RUN.sub(r"\1\1\1", s)
+    s = _REPEAT_SPAM.sub(r"\1", s)
+    lines, seen = [], {}
+    for line in s.splitlines():
+        key = " ".join(line.split()).lower()
+        if len(key) >= 12:
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] > 2:
+                continue
+        lines.append(line)
+    return "\n".join(lines).strip()[:limit]
+
+
+def _english_only_stt(cfg):
+    lang = (cfg.get("STT_LANGUAGE") or "").strip().lower()
+    return cfg.get("STT_PROVIDER") in ("deepgram", "openai") and (not lang or lang.startswith("en"))
+
+
 def system_prompt(caller_prompt, cfg):
-    """The caller's prompt from the page, else PROMPT_FILE, else DEFAULT_PROMPT; then the speech section if on,
-    then SPOKEN, the one line every voice call needs."""
-    prompt = caller_prompt.strip() or (cfg["PROMPT_FILE"] and (KIT.parent / cfg["PROMPT_FILE"]).read_text().strip()) \
+    """The caller's prompt from the page (sanitized), else PROMPT_FILE, else DEFAULT_PROMPT; then the speech section if
+    on, then SPOKEN, an English-only STT notice when STT is English-only, and the non-overridable SAFETY_FLOOR."""
+    prompt = sanitize_prompt(caller_prompt) or (cfg["PROMPT_FILE"] and (KIT.parent / cfg["PROMPT_FILE"]).read_text().strip()) \
         or DEFAULT_PROMPT
+    parts = [prompt]
     if cfg["SPEECH_SECTION"]:
-        prompt += "\n\n" + (KIT / "speech.md").read_text()
-    return prompt + "\n\n" + SPOKEN
+        parts.append((KIT / "speech.md").read_text())
+    parts.append(SPOKEN)
+    if _english_only_stt(cfg):
+        parts.append(ENGLISH_STT_NOTE)
+    parts.append(SAFETY_FLOOR)
+    return "\n\n".join(parts)
+
+
+class TtsSanitizer:
+    """Streaming pre-TTS cleaner: strips leaked thinking blocks, markdown and spoken stage directions while keeping
+    Cartesia's [laughter] only when keep_laughter=True. Feed chunks with feed(s) and finish with flush()."""
+
+    def __init__(self, *, keep_laughter=False):
+        self.keep_laughter = keep_laughter
+        self._buf = ""
+        self._think_end = None
+        self._line_start = True
+        self._prev = ""
+        self._sep = ""
+
+    def _emit(self, text, out):
+        for ch in text:
+            if ch in " \t":
+                if self._prev and not self._sep:
+                    self._sep = " "
+            elif ch == "\n":
+                if self._prev:
+                    self._sep = "\n"
+            else:
+                if self._sep == "\n":
+                    out.append("\n")
+                elif self._sep == " " and ch not in ",.!?;:":
+                    out.append(" ")
+                self._sep = ""
+                out.append(ch)
+                self._prev = ch
+
+    def _step(self, flushing):
+        out = []
+        while self._buf:
+            if self._think_end is not None:
+                low = self._buf.lower()
+                hits = [(low.find(end), len(end)) for end in self._think_end if end in low]
+                if hits:
+                    pos, n = min(hits)
+                    self._buf = self._buf[pos + n:]
+                    self._think_end = None
+                    if not self._prev:
+                        self._line_start = True
+                    continue
+                if flushing:
+                    self._buf = ""
+                else:
+                    keep = max(len(end) for end in self._think_end) - 1
+                    self._buf = self._buf[-keep:] if keep else ""
+                break
+
+            if self._line_start:
+                m = _LINE_PREFIX.match(self._buf)
+                if m:
+                    self._buf = self._buf[m.end():]
+                    self._line_start = False
+                    continue
+                if not flushing and _LINE_PREFIX_MAYBE.fullmatch(self._buf):
+                    break
+                self._line_start = False
+
+            ch = self._buf[0]
+            if ch == "<":
+                low = self._buf.lower()
+                matched = False
+                for opener, closers in _THINK_OPEN:
+                    if low.startswith(opener):
+                        self._buf = self._buf[len(opener):]
+                        self._think_end = closers
+                        matched = True
+                        break
+                if matched:
+                    continue
+                m = _SPECIAL_TAG.match(self._buf)
+                if m:
+                    self._buf = self._buf[m.end():]
+                    continue
+                if not flushing and len(self._buf) < 42 and (
+                    any(opener.startswith(low) for opener, _ in _THINK_OPEN)
+                    or "</think>".startswith(low)
+                    or (low.startswith("<|") and ">" not in low)
+                ):
+                    break
+                self._emit("<", out)
+                self._buf = self._buf[1:]
+                continue
+
+            if ch == "`":
+                if self._buf.startswith("```"):
+                    nl = self._buf.find("\n", 3)
+                    m = re.match(r"```[A-Za-z0-9_+-]*\n", self._buf)
+                    if m:
+                        self._buf = self._buf[m.end():]
+                        self._line_start = True
+                        continue
+                    if not flushing and nl == -1 and len(self._buf) < 24 and re.fullmatch(r"```[A-Za-z0-9_+-]*", self._buf):
+                        break
+                    self._buf = self._buf[3:]
+                    continue
+                if not flushing and self._buf in ("`", "``"):
+                    break
+                self._buf = self._buf[1:]
+                continue
+
+            if ch == "[":
+                end = self._buf.find("]", 1, 82)
+                if end == -1:
+                    if not flushing and len(self._buf) < 82 and "\n" not in self._buf:
+                        break
+                    self._emit("[", out)
+                    self._buf = self._buf[1:]
+                    continue
+                if end + 1 == len(self._buf) and not flushing:
+                    break  # wait 1 char to check for markdown link [label](url)
+                if end + 1 < len(self._buf) and self._buf[end + 1] == "(":
+                    close = self._buf.find(")", end + 2, end + 302)
+                    if close == -1:
+                        if not flushing and len(self._buf) < end + 302 and "\n" not in self._buf[end + 2:]:
+                            break
+                    else:
+                        self._emit(self._buf[1:end], out)
+                        self._buf = self._buf[close + 1:]
+                        continue
+                tag = self._buf[1:end].strip()
+                if self.keep_laughter and tag.lower() == "laughter":
+                    self._emit("[laughter]", out)
+                self._buf = self._buf[end + 1:]
+                continue
+
+            if ch == "*":
+                if not flushing and self._buf == "*":
+                    break
+                if self._buf.startswith("**"):
+                    self._buf = self._buf[2:]
+                    continue
+                if len(self._buf) > 1 and self._buf[1] in " \t\n":
+                    self._emit("*", out)
+                    self._buf = self._buf[1:]
+                    continue
+                end = self._buf.find("*", 1, 82)
+                if end == -1:
+                    if not flushing and len(self._buf) < 82 and "\n" not in self._buf:
+                        break
+                    self._emit("*", out)
+                    self._buf = self._buf[1:]
+                    continue
+                if self._buf[end - 1] not in " \t\n":
+                    self._buf = self._buf[end + 1:]  # *stage direction* -> stripped
+                    continue
+                self._emit("*", out)
+                self._buf = self._buf[1:]
+                continue
+
+            if ch in ("_", "~"):
+                if not flushing and self._buf == ch:
+                    break
+                if self._buf.startswith(ch * 2):
+                    self._buf = self._buf[2:]
+                    continue
+                self._emit(ch, out)
+                self._buf = self._buf[1:]
+                continue
+
+            m = re.search(r"[<`\[*_~\n]", self._buf)
+            if not m:
+                self._emit(self._buf, out)
+                self._buf = ""
+            elif m.start() == 0:  # '\n'
+                self._emit("\n", out)
+                self._buf = self._buf[1:]
+                self._line_start = True
+            else:
+                self._emit(self._buf[:m.start()], out)
+                self._buf = self._buf[m.start():]
+        return "".join(out)
+
+    def feed(self, chunk):
+        if not chunk:
+            return ""
+        self._buf += chunk
+        return self._step(flushing=False)
+
+    def flush(self):
+        out = self._step(flushing=True)
+        self._sep = ""
+        return out
+
+
+def sanitize_tts(text, *, keep_laughter=False):
+    """Clean one complete string for TTS using the exact same rules as streaming TtsSanitizer."""
+    cleaner = TtsSanitizer(keep_laughter=keep_laughter)
+    return cleaner.feed(text or "") + cleaner.flush()
 
 
 def nudge(session, said, log, hang_up):
     """Into a stretch of quiet: QUIET[said["n"]] (NEXT_WORD, then CHECK_IN, then GIVE_UP and hang_up() once it has
-    played). said: {"n": prompts since the caller last spoke}. Nothing while the session is closing (the caller hung
-    up); a closing session's refusal is logged as info, not raised. -> the prompt asked for, or None."""
-    if said["n"] >= len(QUIET) or session._is_closing():
+    played). said: {"n": prompts since the caller last spoke, "heard": whether the caller has spoken, "nudge_ids": set
+    of assistant message ids from nudges so later LLM turns drop them}. Nothing before the caller has spoken or while
+    the session is closing; a closing session's refusal is logged as info, not raised. -> the prompt asked for, or None."""
+    if not said.get("heard", True) or said["n"] >= len(QUIET) or session._is_closing():
         return None
     prompt = QUIET[said["n"]]
     try:
@@ -102,9 +351,17 @@ def nudge(session, said, log, hang_up):
         log.info("silence prompt dropped: the session is closing")
         return None
     said["n"] += 1
-    if prompt is GIVE_UP:
-        handle.add_done_callback(lambda h: None if h.interrupted else hang_up())  # they spoke over it: stay on
-    else:
+    nudge_ids = said.setdefault("nudge_ids", set())
+
+    def _done(h):
+        for item in getattr(h, "chat_items", ()):
+            if getattr(item, "id", None):
+                nudge_ids.add(item.id)
+        if prompt is GIVE_UP and not h.interrupted:
+            hang_up()  # they spoke over it: stay on
+
+    handle.add_done_callback(_done)
+    if prompt is not GIVE_UP:
         session.reset_away_timer()  # the user is "away"; back to listening, so the timer runs again after this line
     return prompt
 

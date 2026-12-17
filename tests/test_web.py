@@ -150,3 +150,15 @@ def test_only_the_repos_own_env_is_read_never_a_parent_folders(tmp_path, module)
     assert run() == "None"  # the parent's .env is ignored
     (copy / ".env").write_text("LIVEKIT_URL=ws://127.0.0.1:7999\n")
     assert run() == "ws://127.0.0.1:7999"  # the repo's own .env is read
+
+
+def test_index_html_aec_ux_and_default_prompt():
+    from kit.helpers import DEFAULT_PROMPT
+    html = (Path(__file__).parent.parent / "web" / "index.html").read_text()
+    assert DEFAULT_PROMPT in html
+    assert "echoCancellation: true" in html
+    assert "noiseSuppression: true" in html
+    assert "autoGainControl: true" in html
+    assert "setMicrophoneEnabled(true, MIC_AUDIO)" in html
+    assert 'id="voicehint"' in html and "setCallControls(true)" in html
+    assert "Mic live" in html and "Requesting microphone" in html

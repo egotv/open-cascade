@@ -117,7 +117,7 @@
   <aside>
     <div>
       <label for="prompt">Prompt</label>
-      <textarea id="prompt" maxlength="8000">You're Mika, twenty-seven, and you've just picked up a call from someone new. You work mornings at a small bakery, you have too many plants, and you're nosy about people in a nice way. Talk like a real person on the phone: short, casual, a little playful. Ask them things, react honestly, laugh when something's funny, and say so when you don't know. If they ask whether you're an AI, say yes, a voice made by Ego, then carry on.</textarea>
+      <textarea id="prompt" maxlength="8000">You're Mika, twenty-seven, and you've just picked up a call from someone new. You work mornings at a small bakery, you have too many plants, and you're nosy about people in a nice way. Talk like a real person on the phone: short, casual, a little playful. Ask them things, react honestly, laugh when something's funny, and say so right away when you don't know or can't do something (no live web, weather, bookings, or singing — never bluff or stall). If they ask whether you're an AI, say yes, a voice made by Ego, then carry on.</textarea>
     </div>
     <div>
       <label for="voice">Voice</label>
@@ -126,6 +126,7 @@
         <button id="hear" title="Hear this voice">Hear</button>
         <button id="del" title="Delete this voice" hidden>Del</button>
       </div>
+      <p class="hint" id="voicehint" style="margin-top: 8px" hidden>Voice is set per call: hang up to switch.</p>
       <audio id="sample" controls hidden></audio>
     </div>
 
@@ -178,7 +179,12 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const button = $("call"), status = $("status"), voiceSel = $("voice");
-let room = null, audioCtx = null, analyser = null, level = new Uint8Array(64);
+let room = null, audioCtx = null, analyser = null, level = new Uint8Array(64), hasVoices = false;
+const MIC_AUDIO = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+function setCallControls(inCall) {
+  voiceSel.disabled = !hasVoices || inCall;
+  $("voicehint").hidden = !inCall || !hasVoices;
+}
 
 // ---- the LED-dot visual: a dot matrix lit by the call's sound (the AI and your mic), idle as a slow wave ----
 const cv = $("dots"), g = cv.getContext("2d");
@@ -231,9 +237,10 @@ async function loadVoices(pick) {
   voiceSel.innerHTML = "";
   if (!r.voices.length) voiceSel.add(new Option("set in .env", ""));
   for (const v of r.voices) voiceSel.add(new Option(v === r.default ? v + "  (default)" : v, v));
+  hasVoices = r.voices.length > 0;
   voiceSel.value = pick || r.default;
-  voiceSel.disabled = !r.voices.length;
-  $("hear").disabled = !r.voices.length;
+  setCallControls(Boolean(room));
+  $("hear").disabled = !hasVoices;
   $("makerbox").hidden = !r.maker;
   voiceSel.dataset.fixed = r.default;
   voiceSel.onchange();
@@ -349,10 +356,11 @@ button.onclick = async () => {
   button.disabled = true;
   status.textContent = "Connecting...";
   $("captions").innerHTML = "";
-  const attempt = new LivekitClient.Room();
+  const callVoice = voiceSel.value;
+  const attempt = new LivekitClient.Room({ audioCaptureDefaults: MIC_AUDIO });
   try {
     const reply = await fetch("/token", { method: "POST", headers: { "Content-Type": "application/json" },
-                                          body: JSON.stringify({ prompt: $("prompt").value, voice: voiceSel.value }) });
+                                          body: JSON.stringify({ prompt: $("prompt").value, voice: callVoice }) });
     if (!reply.ok) throw new Error(reply.status + " " + reply.statusText);
     const { url, token } = await reply.json();
     attempt.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
@@ -370,19 +378,37 @@ button.onclick = async () => {
     attempt.on(LivekitClient.RoomEvent.Disconnected, () => {
       if (room !== attempt) return;
       room = null;
+      setCallControls(false);
       button.textContent = "Call"; button.classList.remove("on");
       status.textContent = "Call ended.";
       document.querySelectorAll("audio:not([id])").forEach((a) => a.remove());
     });
     await attempt.connect(url, token);
-    await attempt.localParticipant.setMicrophoneEnabled(true);
+    status.textContent = "Requesting microphone...";
+    await attempt.localParticipant.setMicrophoneEnabled(true, MIC_AUDIO);
     const mic = attempt.localParticipant.getTrackPublication(LivekitClient.Track.Source.Microphone)?.track;
-    if (mic) listen(mic.mediaStreamTrack);
+    const readyStatus = () => {
+      const live = mic && mic.mediaStreamTrack.readyState === "live" && !mic.mediaStreamTrack.muted;
+      if (!live) return "Connected, but your mic looks muted: check browser or system mic settings.";
+      return attempt.remoteParticipants.size
+        ? "Mic live — on the call: " + (callVoice || "voice from .env")
+        : "Mic live — waiting for the AI to say hello...";
+    };
+    if (mic) {
+      listen(mic.mediaStreamTrack);
+      mic.mediaStreamTrack.onmute = mic.mediaStreamTrack.onunmute = () => {
+        if (room === attempt) status.textContent = readyStatus();
+      };
+    }
     room = attempt;
+    setCallControls(true);
     button.textContent = "Hang up"; button.classList.add("on");
-    status.textContent = "On the call. Waiting for the AI to say hello...";
-    attempt.on(LivekitClient.RoomEvent.ParticipantConnected, () => { status.textContent = "On the call: " + (voiceSel.value || "voice from .env"); });
+    status.textContent = readyStatus();
+    attempt.on(LivekitClient.RoomEvent.ParticipantConnected, () => {
+      if (room === attempt) status.textContent = readyStatus();
+    });
   } catch (e) {
+    setCallControls(false);
     await attempt.disconnect();  // a room that connected but got no microphone is left, not kept running
     document.querySelectorAll("audio:not([id])").forEach((a) => a.remove());
     status.textContent = "Could not start the call: " + e.message;
