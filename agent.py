@@ -11,7 +11,7 @@ from livekit.agents import (DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, AP
                             JobContext, JobProcess, WorkerOptions, cli, inference, llm, tts, utils)
 from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
 
-from kit.helpers import HELLO, MAX_PROMPT, config, nudge, system_prompt, turn_note
+from kit.helpers import HELLO, MAX_PROMPT, TtsSanitizer, config, nudge, system_prompt, turn_note
 
 load_dotenv(Path(__file__).parent / ".env")  # this repo's .env only: never one in a folder above it
 CFG = config(os.environ)
@@ -106,20 +106,45 @@ def make_tts(cfg):
     return SpeechServer(cfg)  # local (serve/speech.py) or openai-compatible
 
 
+def make_tts_transforms(cfg):
+    """Pre-TTS text transforms: strip thinking tags, markdown and spoken stage directions, keeping [laughter] only
+    when TTS_PROVIDER=cartesia."""
+    keep_laughter = cfg["TTS_PROVIDER"] == "cartesia"
+
+    async def _clean(text):
+        cleaner = TtsSanitizer(keep_laughter=keep_laughter)
+        async for chunk in text:
+            out = cleaner.feed(chunk)
+            if out:
+                yield out
+        tail = cleaner.flush()
+        if tail:
+            yield tail
+
+    return ["filter_emoji", _clean]
+
+
 class Call(Agent):
-    def __init__(self, room, prompt):
+    def __init__(self, room, prompt, nudge_ids=None):
         super().__init__(instructions=prompt)
         self.room = room
+        self.nudge_ids = nudge_ids if nudge_ids is not None else set()
 
     async def llm_node(self, chat_ctx, tools, model_settings):
-        """Puts this turn's note right after the caller's line, on a copy: the note never stays in the history.
-        No note when a system message already follows the line (the hello, a silence nudge)."""
+        """Drops prior silence-nudge replies and puts this turn's note right after the caller's line, on a copy:
+        neither change stays in the history. No note when a system message already follows the line (hello, nudge)."""
+        copied = False
+        if self.nudge_ids:
+            chat_ctx = chat_ctx.copy()
+            chat_ctx.items[:] = [i for i in chat_ctx.items if getattr(i, "id", None) not in self.nudge_ids]
+            copied = True
         items = chat_ctx.items
         users = [i for i, item in enumerate(items) if getattr(item, "role", None) == "user"]
         if users and not any(getattr(item, "role", None) == "system" for item in items[users[-1] + 1:]):
             note = turn_note(items[users[-1]].text_content, f"{self.room}-{len(users)}", CFG)
             if note:
-                chat_ctx = chat_ctx.copy()
+                if not copied:
+                    chat_ctx = chat_ctx.copy()
                 chat_ctx.items.insert(users[-1] + 1, llm.ChatMessage(role="system", content=[note]))
         return Agent.default.llm_node(self, chat_ctx, tools, model_settings)
 
@@ -137,6 +162,7 @@ async def entrypoint(ctx: JobContext):
         llm=openai.LLM(model=CFG["MODEL_NAME"], base_url=CFG["MODEL_BASE_URL"], api_key=CFG["MODEL_API_KEY"],
                        temperature=CFG["MODEL_TEMPERATURE"], extra_body=CFG["MODEL_EXTRA_BODY"]),
         tts=make_tts({**CFG, "TTS_VOICE": voice} if voice else CFG),
+        tts_text_transforms=make_tts_transforms(CFG),
         vad=ctx.proc.userdata["vad"],
         # v1-mini: LiveKit's local end-of-turn model; without it, dev mode asks LiveKit Cloud's hosted one
         # interruption by VAD: the default "adaptive" detector is a LiveKit Cloud service, refused without Cloud keys
@@ -144,7 +170,13 @@ async def entrypoint(ctx: JobContext):
         # the caller counts as "away" after this much quiet on both sides: that is when a silence prompt is asked for
         user_away_timeout=CFG["SILENCE_NUDGE_S"] or None,
     )
-    said = {"n": 0}
+    said = {"n": 0, "heard": False, "nudge_ids": set()}
+
+    @session.on("user_input_transcribed")
+    def _on_transcript(ev):
+        if getattr(ev, "is_final", False) and (getattr(ev, "transcript", "") or "").strip():
+            said["heard"] = True
+            said["n"] = 0
 
     @session.on("user_state_changed")
     def _on_user(ev):
@@ -156,7 +188,7 @@ async def entrypoint(ctx: JobContext):
 
     prompt = system_prompt(caller.metadata[:MAX_PROMPT], CFG)  # the page's prompt rides in the caller's token
     log.info("prompt: %d characters (%d from the caller); voice %s", len(prompt), len(caller.metadata), voice or "default")
-    await session.start(agent=Call(ctx.room.name, prompt), room=ctx.room)
+    await session.start(agent=Call(ctx.room.name, prompt, said["nudge_ids"]), room=ctx.room)
     if CFG["HELLO_NOTE"]:
         session.generate_reply(instructions=HELLO)
 
