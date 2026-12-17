@@ -48,7 +48,20 @@ def test_no_local_route_says_what_to_do():
 
 def test_preset_voice_downloads_qwen():
     _, lines, _, _ = plan({"MODEL_BASE_URL": "http://x/v1", "TTS_VOICE": "aiden"}, "mlx", 16, 0, 500, lambda r: False)
-    assert "Qwen3-TTS" in lines[0] and "Breeze" not in lines[0]
+    assert "Qwen3-TTS" in lines[0] and "Qwen3-ASR-0.6B-8bit" in lines[0] and "Breeze" not in lines[0]
+
+
+def test_plan_stt_model_variants_and_cpu_parakeet_fallback():
+    _, lines_mlx, _, stop = plan({"MODEL_BASE_URL": "http://x/v1", "TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"},
+                                 "mlx", 16, 0, 500, lambda r: False)
+    assert stop is None and "mlx-community/Qwen3-ASR-0.6B-8bit (1.01 GB)" in lines_mlx[0]
+    _, lines_17, _, stop = plan({"MODEL_BASE_URL": "http://x/v1", "TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k",
+                                 "STT_MODEL": "1.7b"}, "cuda", 0, 48, 500, lambda r: False)
+    assert stop is None and "Qwen/Qwen3-ASR-1.7B (4.7 GB)" in lines_17[0]
+    # CPU-only host with hosted LLM + hosted TTS can opt into Parakeet CPU fallback
+    _, lines_cpu, _, stop = plan({"MODEL_BASE_URL": "https://api.example.com/v1", "TTS_PROVIDER": "cartesia",
+                                  "CARTESIA_API_KEY": "k", "STT_MODEL": "parakeet"}, None, 16, 0, 500, lambda r: False)
+    assert stop is None and "istupakov/parakeet-tdt-0.6b-v3-onnx (0.67 GB)" in lines_cpu[0]
 
 
 def up(tmp_path, env, stdin=subprocess.DEVNULL):
@@ -76,18 +89,19 @@ def test_up_asks_once_and_installs_nothing_unasked(tmp_path):
     assert accepted(tmp_path) == ""  # nothing accepted for them
     r = up(tmp_path, {"ACCEPT_LICENCES": "1", "NO_INSTALL": "1"})
     assert r.returncode == 1 and "curl -LsSf https://astral.sh/uv/install.sh | sh" in r.stdout
-    assert accepted(tmp_path) == "breeze,model,parakeet,turn-detector"
+    assert accepted(tmp_path) == "breeze,model,turn-detector"
     r = up(tmp_path, {"NO_INSTALL": "1"})
     assert "Licences." not in r.stdout and "uv not found" in r.stdout  # asked once
 
 
 @NO_UV
 @pytest.mark.parametrize("env, shown, hidden", [
-    ({}, (BREEZE, TURN, PARAKEET, MODEL), (HOSTED_LINE,)),
-    ({"TTS_VOICE": "aiden"}, (TURN, PARAKEET, MODEL), (BREEZE, HOSTED_LINE)),
+    ({}, (BREEZE, TURN, MODEL), (PARAKEET, HOSTED_LINE)),
+    ({"STT_MODEL": "parakeet"}, (BREEZE, TURN, PARAKEET, MODEL), (HOSTED_LINE,)),
+    ({"TTS_VOICE": "aiden"}, (TURN, MODEL), (BREEZE, PARAKEET, HOSTED_LINE)),
     ({"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia"}, (TURN, MODEL, HOSTED_LINE), (BREEZE, PARAKEET)),
-    ({"MODEL_BASE_URL": "https://api.example.com/v1"}, (BREEZE, TURN, PARAKEET, HOSTED_LINE), (MODEL,)),
-    ({"MODEL_BASE_URL": "http://127.0.0.1:8090/v1"}, (BREEZE, TURN, PARAKEET, MODEL), (HOSTED_LINE,)),  # llama-server here
+    ({"MODEL_BASE_URL": "https://api.example.com/v1"}, (BREEZE, TURN, HOSTED_LINE), (MODEL, PARAKEET)),
+    ({"MODEL_BASE_URL": "http://127.0.0.1:8090/v1"}, (BREEZE, TURN, MODEL), (HOSTED_LINE, PARAKEET)),  # llama-server here
 ])
 def test_notice_lists_only_what_this_setup_uses(tmp_path, env, shown, hidden):
     out = up(tmp_path, env).stdout
@@ -98,9 +112,11 @@ def test_notice_lists_only_what_this_setup_uses(tmp_path, env, shown, hidden):
 @NO_UV
 def test_a_part_added_later_is_asked_for_alone(tmp_path):
     up(tmp_path, {"TTS_VOICE": "aiden", "ACCEPT_LICENCES": "1", "NO_INSTALL": "1"})
-    assert accepted(tmp_path) == "model,parakeet,turn-detector"
+    assert accepted(tmp_path) == "model,turn-detector"
     r = up(tmp_path, {"NO_INSTALL": "1"})  # back to the default voice, Breeze TTS 2
     assert r.returncode == 2 and BREEZE in r.stdout and not any(t in r.stdout for t in (TURN, PARAKEET, MODEL))
+    r2 = up(tmp_path, {"TTS_VOICE": "aiden", "STT_MODEL": "parakeet", "NO_INSTALL": "1"})  # opt into Parakeet CPU fallback
+    assert r2.returncode == 2 and PARAKEET in r2.stdout and not any(t in r2.stdout for t in (BREEZE, TURN, MODEL))
 
 
 @NO_UV
@@ -111,8 +127,8 @@ def test_up_answers_in_a_terminal(tmp_path, answer, voice):
     r = up(tmp_path, {"NO_INSTALL": "1"}, stdin=slave)
     os.close(master), os.close(slave)
     env = (tmp_path / ".env").read_text()
-    assert r.returncode == 1 and accepted(tmp_path) == {"q": "", "a": "model,parakeet,turn-detector",
-                                                         "y": "breeze,model,parakeet,turn-detector"}[answer]
+    assert r.returncode == 1 and accepted(tmp_path) == {"q": "", "a": "model,turn-detector",
+                                                         "y": "breeze,model,turn-detector"}[answer]
     assert ("\nTTS_VOICE=aiden\n" in env) == (voice == "aiden")
     assert ("Nothing was downloaded" in r.stdout) == (answer == "q")
 

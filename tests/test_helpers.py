@@ -2,7 +2,7 @@ import logging
 import re
 import pytest
 from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, GIVE_UP, GOODBYE, HELLO, LOCAL_URL, DEFAULT_PROMPT, NEXT_WORD, SPOKEN, config,
-                         nudge, platform, size_note, system_prompt, turn_note)
+                         is_parakeet_stt, nudge, platform, size_note, stt_repo, system_prompt, turn_note)
 
 KEYS = {"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia", "DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
 CFG = config(KEYS)
@@ -158,3 +158,51 @@ def test_env_example_lists_every_setting():
 def test_default_notes_carry_no_persona():
     for text in (*BANDS.values(), HELLO, GOODBYE, SPOKEN, NEXT_WORD, CHECK_IN, GIVE_UP):
         assert not re.search(r"\bfriend|your own (?:take|reaction)", text), text
+
+
+def test_stt_language_config_and_stt_repo(tmp_path):
+    assert config({})["STT_LANGUAGE"] == ""
+    assert config({"STT_LANGUAGE": " es "})["STT_LANGUAGE"] == "es"
+    assert stt_repo("mlx") == ("mlx-community/Qwen3-ASR-0.6B-8bit", 1.01)
+    assert stt_repo("cuda") == ("Qwen/Qwen3-ASR-0.6B", 1.88)
+    assert stt_repo("mlx", "1.7b") == ("mlx-community/Qwen3-ASR-1.7B-8bit", 2.47)
+    assert stt_repo("cuda", "qwen3-asr-1.7b") == ("Qwen/Qwen3-ASR-1.7B", 4.70)
+    assert stt_repo("mlx", "parakeet") == ("istupakov/parakeet-tdt-0.6b-v3-onnx", 0.67)
+    assert stt_repo(None, "parakeet") == ("istupakov/parakeet-tdt-0.6b-v3-onnx", 0.67)
+    assert stt_repo("mlx", str(tmp_path)) is None
+    assert is_parakeet_stt("parakeet") and is_parakeet_stt("nemo-parakeet-tdt-0.6b-v3")
+    assert not is_parakeet_stt("") and not is_parakeet_stt("1.7b")
+
+
+def test_agent_make_stt_language_wiring(monkeypatch):
+    monkeypatch.setenv("STT_PROVIDER", "local")
+    monkeypatch.setenv("TTS_PROVIDER", "local")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "test-deepgram-key")
+    import agent
+
+    # local Qwen3-ASR: blank and auto both enable detect_language=True; explicit sets language
+    local_auto = agent.make_stt(config({}))
+    assert local_auto._opts.detect_language is True and local_auto._opts.languages == []
+    local_auto2 = agent.make_stt(config({"STT_LANGUAGE": "auto"}))
+    assert local_auto2._opts.detect_language is True and local_auto2._opts.languages == []
+    local_es = agent.make_stt(config({"STT_LANGUAGE": "es"}))
+    assert local_es._opts.detect_language is False and local_es._opts.languages == ["es"]
+
+    # openai hosted
+    oa_auto = agent.make_stt(config({"STT_PROVIDER": "openai", "OPENAI_API_KEY": "k", "STT_LANGUAGE": "auto"}))
+    assert oa_auto._opts.detect_language is True
+    oa_fr = agent.make_stt(config({"STT_PROVIDER": "openai", "OPENAI_API_KEY": "k", "STT_LANGUAGE": "fr"}))
+    assert oa_fr._opts.languages == ["fr"]
+
+    # deepgram hosted
+    dg_auto = agent.make_stt(config({"STT_PROVIDER": "deepgram", "DEEPGRAM_API_KEY": "k", "STT_LANGUAGE": "auto"}))
+    assert dg_auto._opts.language == "multi"
+    dg_de = agent.make_stt(config({"STT_PROVIDER": "deepgram", "DEEPGRAM_API_KEY": "k", "STT_LANGUAGE": "de"}))
+    assert dg_de._opts.language == "de"
+
+    # openai-compatible
+    compat_auto = agent.make_stt(config({"STT_PROVIDER": "openai-compatible", "STT_BASE_URL": "http://x/v1", "STT_LANGUAGE": "auto"}))
+    assert compat_auto._opts.detect_language is True
+    compat_tr = agent.make_stt(config({"STT_PROVIDER": "openai-compatible", "STT_BASE_URL": "http://x/v1", "STT_LANGUAGE": "tr"}))
+    assert compat_tr._opts.languages == ["tr"]

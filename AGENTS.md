@@ -1,8 +1,9 @@
 # AGENTS.md: installing and running open-cascade for your user
 
 open-cascade is a voice-call engine: a browser page calls a LiveKit room, an agent turns the caller's speech into text
-(Parakeet), asks a chat model (our Gemma 4 31B call fine-tune, or any OpenAI-compatible endpoint) and speaks the reply
-(Breeze TTS 2). Everything can run on one Apple Silicon Mac or one Linux machine with an NVIDIA GPU, with no accounts.
+(Qwen3-ASR 0.6B, Apache-2.0, 52+ languages), asks a chat model (our Gemma 4 31B call fine-tune, or any OpenAI-compatible
+endpoint) and speaks the reply (Breeze TTS 2). Everything can run on one Apple Silicon Mac or one Linux machine with an
+NVIDIA GPU, with no accounts.
 
 ## The rule on licences
 
@@ -25,20 +26,21 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 | `NO_INSTALL=1` | do not install `uv` or `livekit-server`: print the installer command and stop |
 | `MODEL_WEIGHTS=<HF id or folder>` | the model build; blank = `./up.sh` picks one for this machine and says why |
 | `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` | use a model endpoint you already have; then no model is served here |
-| `STT_PROVIDER`, `TTS_PROVIDER`, `TTS_VOICE` | speech to text and voice: `local` or a hosted provider (README, Choosing providers) |
+| `STT_PROVIDER`, `STT_MODEL`, `STT_LANGUAGE`, `TTS_PROVIDER`, `TTS_VOICE` | speech to text and voice: `local` (Qwen3-ASR 0.6B default, `1.7b`, or `parakeet` CPU fallback; `STT_LANGUAGE` blank/`auto` or ISO code) or a hosted provider (README, Choosing providers) |
 
 ## What it does, in order
 
 1. Makes `.env` if missing. Prints the licence notice for the parts this setup downloads or runs (the Breeze voice,
-   Parakeet, the model, the turn detector, a hosted service), only those not accepted before: `y` accept, `a` use the
-   voice `aiden` (when Breeze is listed), `q` quit. A part added later (say, back to the Breeze voice) is asked for on
-   its own. No terminal and no `ACCEPT_LICENCES=1`: exit code 2, nothing downloaded.
+   the model, the turn detector, a hosted service, or Parakeet if `STT_MODEL=parakeet`), only those not accepted before:
+   `y` accept, `a` use the voice `aiden` (when Breeze is listed), `q` quit. A part added later (say, back to the Breeze
+   voice) is asked for on its own. No terminal and no `ACCEPT_LICENCES=1`: exit code 2, nothing downloaded.
 2. Installs `uv` (`curl -LsSf https://astral.sh/uv/install.sh | sh`) if missing, then makes `.venv` (about 0.4 GB).
 3. Picks the model build: Mac 64 GB+ 6-bit MLX (24.9 GB), 48 GB 4-bit MLX (17.3 GB); NVIDIA 70 GB+ merged weights
    (62.5 GB, FP8 at load), 44 GB+ the same with `MAX_LEN=2000`, 22 GB+ W4A16 (19.1 GB, hosted speech only). Smaller,
    or not an Apple Silicon Mac and no NVIDIA GPU: it stops and says how to use a hosted model and hosted speech instead.
-4. Checks free disk against the downloads it lists (speech: Parakeet 0.67 GB; voice: Breeze TTS 2 3.0 GB on a Mac,
-   7.7 GB on NVIDIA; `aiden` 2.5 GB) before any of them starts.
+4. Checks free disk against the downloads it lists (speech: Qwen3-ASR 0.6B 1.01 GB on Mac / 1.88 GB on NVIDIA, or
+   optional Parakeet CPU fallback 0.67 GB; voice: Breeze TTS 2 3.0 GB on a Mac, 7.7 GB on NVIDIA; `aiden` 2.5 GB) before
+   any of them starts.
 5. Installs `livekit-server` if missing (Mac: `brew install livekit`; Linux: LiveKit's script into `~/.local/bin`).
 6. Starts the model server, the speech server (port 8301), `livekit-server --dev` (7880), the agent and the page (8080).
    First start: minutes for the downloads; later starts skip them.
@@ -66,8 +68,9 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 
 - Model: `MODEL_WEIGHTS` (another build), or `MODEL_BASE_URL` + `MODEL_API_KEY` + `MODEL_NAME` (any OpenAI-compatible
   `/v1`, e.g. llama-server with the GGUF build on port 8090: README, Getting a model endpoint).
-- Speech to text: `STT_PROVIDER=deepgram` + `DEEPGRAM_API_KEY`, `openai` + `OPENAI_API_KEY`, or `openai-compatible` +
-  `STT_BASE_URL`.
+- Speech to text: `STT_MODEL=1.7b` (Qwen3-ASR 1.7B) or `STT_MODEL=parakeet` (CPU-only ONNX fallback); `STT_LANGUAGE`
+  (blank/`auto` for auto-detection, or ISO code like `en`, `es`, `fr`, `de`, `zh`, `ja`, `ar`, `tr`, `ru`); or hosted
+  `STT_PROVIDER=deepgram` + `DEEPGRAM_API_KEY`, `openai` + `OPENAI_API_KEY`, or `openai-compatible` + `STT_BASE_URL`.
 - Voice: `TTS_VOICE=aiden` (or ryan, serena, ...: local, Apache-2.0); `TTS_PROVIDER=cartesia`, `elevenlabs`, `openai`
   with the key; or `openai-compatible` + `TTS_BASE_URL`. A clip `<name>.wav` + `<name>.txt` in `serve/voices/` is a voice;
   use only a voice the user has the right to use. The page's *Make a voice* saves one (record, upload, or describe;

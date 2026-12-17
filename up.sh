@@ -34,7 +34,11 @@ get() {  # get KEY: its value from the environment, else from .env (python-doten
 }
 parts() {  # the parts with terms this setup uses
   echo turn-detector
-  case "$(get STT_PROVIDER)" in "" | local) echo parakeet ;; *) echo hosted ;; esac
+  case "$(get STT_PROVIDER)" in
+    "" | local)
+      case "$(get STT_MODEL | tr A-Z a-z)" in parakeet | nemo-parakeet*) echo parakeet ;; esac ;;
+    *) echo hosted ;;
+  esac
   case "$(get TTS_PROVIDER)" in
     "" | local) voice=$(get TTS_VOICE | tr A-Z a-z); [ -f "serve/voices/${voice:-mika}.wav" ] && echo breeze ;;
     *) echo hosted ;;
@@ -130,7 +134,7 @@ if stop: print("echo; echo " + shlex.quote(stop) + "; exit 1"); sys.exit()
 cfg = config(e)
 print("model_weights=" + shlex.quote(weights or "") + " engine=" + engine)
 for k in ("MODEL_BASE_URL", "LIVEKIT_URL", "WEB_PORT"): print(k.lower() + "=" + shlex.quote(e.get(k, "").strip()))
-for k in ("STT_PROVIDER", "TTS_PROVIDER", "TTS_MODEL", "TTS_VOICE"): print(k.lower() + "=" + shlex.quote(cfg[k]))
+for k in ("STT_PROVIDER", "STT_MODEL", "TTS_PROVIDER", "TTS_MODEL", "TTS_VOICE"): print(k.lower() + "=" + shlex.quote(cfg[k]))
 for k, v in exports.items(): print("echo " + shlex.quote(f"{k}={v}") + "; export " + k + "=" + shlex.quote(v))
 for k in ("TP", "GPU_MEM", "MAX_LEN", "ADAPTER", "HOST"):  # serve/vllm.sh reads these from the environment
     if e.get(k): print("export " + k + "=" + shlex.quote(e[k]))')
@@ -171,10 +175,10 @@ fi
 
 # local speech to text and voice: one server (serve/speech.py) on 8301 for whichever of the two is local
 set --
-[ "$stt_provider" = local ] && set -- --stt
+[ "$stt_provider" = local ] && set -- --stt "$stt_model"
 [ "$tts_provider" = local ] && set -- "$@" --tts "$tts_model" --voice "$tts_voice"
 if [ $# -gt 0 ]; then
-  start speech sh serve/speech.sh "$engine" "$@"
+  start speech sh serve/speech.sh "${engine:-cpu}" "$@"
   echo "waiting for local speech: the first start downloads about 4 GB"
   t0=$SECONDS
   until curl -sf -m 5 http://127.0.0.1:8301/health >/dev/null; do
