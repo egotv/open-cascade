@@ -239,6 +239,43 @@ def is_parakeet_stt(model):
     return low in ("parakeet", "nemo-parakeet-tdt-0.6b-v3") or low.startswith("nemo-parakeet")
 
 
+def is_breeze_model(model):
+    return "breeze" in (model or "").strip().lower()
+
+
+KNOWN_BUILD_BY_REPO = {repo: key for key, (repo, _) in BUILDS.items()}
+
+
+def _check_known_build(build_key, engine, mem_gb, gpu_gb, local_speech, gpu_stt=False, local_tts=None):
+    """Return a stop reason if a known published build does not fit the hardware with the chosen speech stack, else None."""
+    mem, gpu = f"{mem_gb:.0f} GB of memory", f"GPU with {gpu_gb:.0f} GB"
+    tts = local_speech if local_tts is None else local_tts
+    if engine == "cuda":
+        if build_key == "merged":
+            if gpu_gb < 44:
+                return f"{gpu}: too little for the merged FP8 build (needs at least 48 GB). " + HOSTED
+            if gpu_gb < 70 and gpu_stt and tts:
+                return (f"{gpu}: the merged FP8 model plus local voice already peaked at 44.3 GiB on an A40, "
+                        "leaving no room on the GPU for local Qwen3-ASR. Set STT_MODEL=parakeet in .env to run "
+                        "speech to text on the CPU (CC-BY-4.0), or use hosted speech: " + HOSTED_SPEECH)
+        elif build_key == "W4A16":
+            if gpu_gb < 22:
+                return f"{gpu}: too little for the model (the 4-bit build is 17.4 GiB of weights). " + HOSTED
+            if gpu_gb < 44 and (gpu_stt or tts):
+                return f"{gpu}: the 4-bit model fits, local GPU speech beside it does not. " + HOSTED_SPEECH
+    elif engine == "mlx":
+        if build_key == "mlx-6bit" and mem_gb < 64:
+            return f"{mem}: too little for the 6-bit build (a whole call peaks near 37 GB). " + HOSTED
+        if build_key == "mlx-4bit":
+            if mem_gb < 36:
+                return (f"{mem}: too little for the model here (17.6 GB of weights; macOS lets the GPU use about three "
+                        "quarters of memory). " + HOSTED)
+            if mem_gb < 48 and local_speech:
+                return (f"{mem}: the 4-bit model fits only with hosted speech (with local speech a call peaked at 29.7 GB, "
+                        "and macOS lets the GPU use about 28 GB of 36). " + HOSTED_SPEECH)
+    return None
+
+
 def stt_repo(engine, model=""):
     """(engine, STT_MODEL) -> (Hugging Face repo, GB or None), or None when model is a local folder."""
     raw = (model or "").strip()
@@ -268,10 +305,15 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
         return None, lines, {}, ("This computer is neither an Apple Silicon Mac nor has an NVIDIA GPU (nvidia-smi), so the "
                                  "model and the local speech cannot run here. " + HOSTED)
     if local_model:
+        gpu_stt = stt and not is_parakeet_stt(cfg["STT_MODEL"])
         if weights:
+            known_key = KNOWN_BUILD_BY_REPO.get(weights)
+            if known_key:
+                why = _check_known_build(known_key, engine, mem_gb, gpu_gb, stt or tts, gpu_stt=gpu_stt, local_tts=tts)
+                if why:
+                    return None, lines, {}, why
             lines.append(f"model: {weights} (MODEL_WEIGHTS)")
         else:
-            gpu_stt = stt and not is_parakeet_stt(cfg["STT_MODEL"])
             key, why, exports = pick_weights(engine, mem_gb, gpu_gb, stt or tts, gpu_stt=gpu_stt, local_tts=tts)
             if not key:
                 return None, lines, {}, why
@@ -287,6 +329,9 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
     if tts:
         voice = (cfg["TTS_VOICE"] or "mika").lower()
         kind = "breeze" if (KIT.parent / "serve" / "voices" / f"{voice}.wav").exists() else "preset"
+        if kind == "preset" and is_breeze_model(cfg["TTS_MODEL"]):
+            return None, lines, {}, (f"TTS_MODEL={cfg['TTS_MODEL']} is Breeze TTS 2, which requires a clip voice "
+                                     f"(such as mika), not preset voice {voice!r}.")
         get.append((cfg["TTS_MODEL"], None) if cfg["TTS_MODEL"] else VOICE_REPO[engine, kind])
     get = [(repo, gb) for repo, gb in get if not cached(repo)]
     if get:

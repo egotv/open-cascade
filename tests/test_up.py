@@ -168,6 +168,18 @@ def test_up_env_override_parakeet_shows_licence_notice(tmp_path):
         assert r.returncode == 2 and PARAKEET in r.stdout, r.stdout + r.stderr
 
 
+@NO_UV
+def test_up_breeze_tts_model_override_with_preset_voice_requires_breeze_licence(tmp_path):
+    """TTS_VOICE=aiden + TTS_MODEL=*Breeze* still requires Breeze licence acceptance (cannot bypass via preset voice)."""
+    (tmp_path / ".env").write_text(
+        "ACCEPT_LICENCES=model,turn-detector\n"
+        "TTS_VOICE=aiden\n"
+        "TTS_MODEL=mlx-community/Breeze-TTS-2-mlx-8bit\n"
+    )
+    r = up(tmp_path, {"NO_INSTALL": "1"})
+    assert r.returncode == 2 and BREEZE in r.stdout, r.stdout + r.stderr
+
+
 def test_up_runtime_licence_guard_blocks_dotenv_interpolation_bypass(tmp_path):
     """Hard guard after eval "$plan" catches even python-dotenv interpolation that shell parsing cannot see."""
     uv_bin = shutil.which("uv")

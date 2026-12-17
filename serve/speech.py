@@ -110,11 +110,12 @@ def _decode_wav(wav_bytes):
     """16-bit PCM WAV bytes -> (mono float32 audio in [-1, 1], sample_rate)."""
     try:
         with wave.open(io.BytesIO(wav_bytes)) as w:
-            rate, channels, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
-            frames = w.readframes(w.getnframes())
-    except (wave.Error, EOFError, ValueError, OSError, TypeError):
+            rate, channels, width, nframes = w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()
+            frames = w.readframes(nframes)
+    except (wave.Error, EOFError, ValueError, OSError, TypeError, RuntimeError):
         raise ValueError("send 16-bit WAV") from None
-    if width != 2 or rate <= 0 or channels < 1 or len(frames) % (2 * channels) != 0:
+    expected_bytes = nframes * channels * width
+    if width != 2 or rate <= 0 or channels < 1 or nframes <= 0 or len(frames) != expected_bytes:
         raise ValueError("send 16-bit WAV")
     audio = np.frombuffer(frames, np.int16).reshape(-1, channels).mean(axis=1).astype(np.float32) / 32768
     return audio, rate
@@ -165,18 +166,20 @@ def _locked_iter(gen, lock, stream_lock=None):
         stream_lock.acquire()
     it = None
     try:
-        with lock:
-            it = iter(gen() if callable(gen) else gen)
-        while True:
+        try:
             with lock:
-                item = next(it, None)
-            if item is None:
-                return
-            yield item
+                it = iter(gen() if callable(gen) else gen)
+            while True:
+                with lock:
+                    item = next(it, None)
+                if item is None:
+                    return
+                yield item
+        finally:
+            if it is not None and hasattr(it, "close"):
+                with lock:
+                    it.close()
     finally:
-        if it is not None and hasattr(it, "close"):
-            with lock:
-                it.close()
         if stream_lock is not None:
             stream_lock.release()
 
@@ -348,6 +351,8 @@ def load_tts(engine, name, voice):
         if os.path.exists(os.path.join(VOICES, voice.lower()) + ".wav"):
             raise ValueError(f"Voice {voice!r} is a clip: start the server with a clip voice (mika) to speak it")
     name = name or TTS[engine]
+    if "breeze" in name.lower():
+        raise ValueError(f"TTS model {name!r} is Breeze TTS 2: start the server with a clip voice (mika), not preset {voice!r}")
     if engine == "mlx":
         from mlx_audio.tts.utils import load_model
         model = load_model(name)

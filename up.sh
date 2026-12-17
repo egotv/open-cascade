@@ -80,7 +80,12 @@ parts() {  # the parts with terms this setup uses
     *) echo hosted ;;
   esac
   case "$(get TTS_PROVIDER)" in
-    "" | local) voice=$(get TTS_VOICE | tr A-Z a-z); [ -f "serve/voices/${voice:-mika}.wav" ] && echo breeze ;;
+    "" | local)
+      voice=$(get TTS_VOICE | tr A-Z a-z)
+      tmodel=$(get TTS_MODEL | tr A-Z a-z)
+      if [ -f "serve/voices/${voice:-mika}.wav" ]; then echo breeze
+      else case "$tmodel" in *breeze*) echo breeze ;; esac
+      fi ;;
     *) echo hosted ;;
   esac
   case "$(get MODEL_BASE_URL)" in "" | http://127.0.0.1[:/]* | http://localhost[:/]*) echo model ;; *) echo hosted ;; esac  # a server on this computer (llama-server too) runs the call model
@@ -129,7 +134,8 @@ if [ -n "$new" ]; then
   case "$answer" in
     y | Y | yes) ;;
     a | A) [ -n "$breeze" ] || { echo "Stopped. Nothing was downloaded."; exit 1; }
-      setenv TTS_VOICE aiden; echo "TTS_VOICE=aiden set in .env"; export TTS_VOICE=aiden ;;
+      setenv TTS_VOICE aiden; echo "TTS_VOICE=aiden set in .env"; export TTS_VOICE=aiden
+      case "$(get TTS_MODEL | tr A-Z a-z)" in *breeze*) setenv TTS_MODEL ""; export TTS_MODEL="" ;; esac ;;
     *) echo "Stopped. Nothing was downloaded."; exit 1 ;;
   esac
   # keep every part accepted so far; a part added later (say, back to the Breeze voice) is asked for on its own
@@ -159,7 +165,7 @@ gpu=0; command -v nvidia-smi >/dev/null && gpu=$(nvidia-smi --query-gpu=memory.t
 plan=$(MEM="$mem" GPU="$gpu" SYSTEM="$system" MACHINE="$machine" uv run python -c 'import os, shlex, shutil, sys
 from pathlib import Path
 from dotenv import load_dotenv; load_dotenv(".env")  # this folder only, never a parent folder
-from kit.helpers import config, is_parakeet_stt, plan, platform
+from kit.helpers import config, is_breeze_model, is_parakeet_stt, plan, platform
 e = os.environ
 engine = platform(e["SYSTEM"], e["MACHINE"], e["GPU"] != "0") or ""
 hub = Path(e.get("HF_HUB_CACHE") or Path(e.get("HF_HOME") or Path.home() / ".cache" / "huggingface") / "hub")
@@ -176,6 +182,9 @@ print("model_weights=" + shlex.quote(weights or "") + " engine=" + engine)
 for k in ("MODEL_BASE_URL", "LIVEKIT_URL", "WEB_PORT"): print(k.lower() + "=" + shlex.quote(e.get(k, "").strip()))
 for k in ("STT_PROVIDER", "STT_MODEL", "TTS_PROVIDER", "TTS_MODEL", "TTS_VOICE"): print(k.lower() + "=" + shlex.quote(cfg[k]))
 print("stt_is_parakeet=" + ("1" if cfg["STT_PROVIDER"] == "local" and is_parakeet_stt(cfg["STT_MODEL"]) else "0"))
+tts_voice_l = (cfg["TTS_VOICE"] or "mika").lower()
+tts_breeze = cfg["TTS_PROVIDER"] == "local" and ((Path("serve/voices") / (tts_voice_l + ".wav")).exists() or is_breeze_model(cfg["TTS_MODEL"]))
+print("tts_is_breeze=" + ("1" if tts_breeze else "0"))
 for k, v in exports.items(): print("echo " + shlex.quote(f"{k}={v}") + "; export " + k + "=" + shlex.quote(v))
 for k in ("TP", "GPU_MEM", "MAX_LEN", "ADAPTER", "HOST"):  # serve/vllm.sh reads these from the environment
     if e.get(k): print("export " + k + "=" + shlex.quote(e[k]))')
@@ -190,7 +199,7 @@ runtime_parts() {
     *) echo hosted ;;
   esac
   case "$tts_provider" in
-    local) voice=$(printf '%s' "${tts_voice:-mika}" | tr A-Z a-z); [ -f "serve/voices/${voice}.wav" ] && echo breeze ;;
+    local) [ "${tts_is_breeze:-0}" = 1 ] && echo breeze ;;
     *) echo hosted ;;
   esac
   case "$model_base_url" in "" | http://127.0.0.1[:/]* | http://localhost[:/]*) echo model ;; *) echo hosted ;; esac

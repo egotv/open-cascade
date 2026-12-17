@@ -251,3 +251,26 @@ def test_nvidia_48gb_and_24gb_vram_budget():
     # Backward-compatible direct pick_weights calls
     assert pick_weights("cuda", 0, 45, True)[0] == "merged"
     assert pick_weights("cuda", 0, 45, True, gpu_stt=True)[0] is None
+
+    # Explicit known published builds MUST NOT bypass hardware VRAM guards
+    for stt_mod in ("", "0.6b", "1.7b"):
+        w, _, _, stop = plan({"MODEL_WEIGHTS": "ego-ai/Gemma-4-31B-Persona-Voice", "STT_MODEL": stt_mod},
+                             "cuda", 0, 45, 500, lambda r: False)
+        assert w is None and stop is not None and "STT_MODEL=parakeet" in stop
+    # Explicit merged FP8 on 48 GB passes when STT is Parakeet CPU fallback or hosted
+    w_ok, _, _, stop_ok = plan({"MODEL_WEIGHTS": "ego-ai/Gemma-4-31B-Persona-Voice", "STT_MODEL": "parakeet"},
+                               "cuda", 0, 45, 500, lambda r: False)
+    assert w_ok == "ego-ai/Gemma-4-31B-Persona-Voice" and stop_ok is None
+    # Explicit W4A16 on 24 GB still blocks local GPU speech / local TTS
+    for bad24 in (
+        {"MODEL_WEIGHTS": "ego-ai/Gemma-4-31B-Persona-Voice-W4A16"},
+        {"MODEL_WEIGHTS": "ego-ai/Gemma-4-31B-Persona-Voice-W4A16", "TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"},
+        {"MODEL_WEIGHTS": "ego-ai/Gemma-4-31B-Persona-Voice-W4A16", "STT_MODEL": "parakeet"},
+    ):
+        assert plan(bad24, "cuda", 0, 24, 500, lambda r: False)[0] is None
+    assert plan({"MODEL_WEIGHTS": "ego-ai/Gemma-4-31B-Persona-Voice-W4A16", "STT_MODEL": "parakeet",
+                 "TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"}, "cuda", 0, 24, 500, lambda r: False)[3] is None
+    # Explicit Breeze weights with a Qwen3-TTS preset voice are rejected before download
+    w_b, _, _, stop_b = plan({"MODEL_BASE_URL": "https://api.example.com/v1", "TTS_VOICE": "aiden",
+                              "TTS_MODEL": "mlx-community/Breeze-TTS-2-mlx-8bit"}, "mlx", 48, 0, 500, lambda r: False)
+    assert w_b is None and stop_b is not None and "Breeze TTS 2" in stop_b

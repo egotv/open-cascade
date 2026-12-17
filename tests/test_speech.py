@@ -387,6 +387,12 @@ def test_real_decode_wav_and_malformed_uploads_return_400():
     # Build a valid stereo 16-bit WAV, then truncate its data chunk to 3 bytes (not divisible by 2 * 2 = 4)
     good_stereo = _wav([1000, -1000, 2000, -2000], rate=16000, channels=2)
     truncated_frames = good_stereo[:-5]
+    # Build a WAV declaring 16 whole frames, then truncate whole frames off the tail (still divisible by sample width!)
+    truncated_whole_frames = _wav([1000] * 16, rate=16000, channels=1)[:-8]
+    # Build a zero-frame WAV (missing audio data)
+    zero_frames_wav = _wav([], rate=16000, channels=1)
+    # Build a WAV with a malformed extra RIFF subchunk before `data` (triggers wave/chunk RuntimeError or EOFError)
+    malformed_extra_chunk = b"RIFF\x24\x00\x00\x00WAVEJUNK\x00\x00\x00\x80" + b"\x00" * 16
     # Build a valid WAV header with sample rate patched to 0
     good_mono = bytearray(_wav([1000] * 10, rate=16000, channels=1))
     struct.pack_into("<I", good_mono, 24, 0)  # SampleRate at byte offset 24
@@ -412,6 +418,9 @@ def test_real_decode_wav_and_malformed_uploads_return_400():
                     ("empty", b""),
                     ("truncated_header", b"RIFF\x24\x00\x00\x00WAVEfmt "),
                     ("truncated_frames", truncated_frames),
+                    ("truncated_whole_frames", truncated_whole_frames),
+                    ("zero_frames", zero_frames_wav),
+                    ("malformed_extra_chunk", malformed_extra_chunk),
                     ("eight_bit", eight_bit_wav),
                     ("zero_rate", zero_rate_wav),
                 ):
@@ -434,9 +443,35 @@ def test_real_decode_wav_and_malformed_uploads_return_400():
         return statuses
 
     statuses = asyncio.run(run())
-    for k in ("non_wav", "empty", "truncated_header", "truncated_frames", "eight_bit", "zero_rate", "string_file", "missing_file"):
+    for k in ("non_wav", "empty", "truncated_header", "truncated_frames", "truncated_whole_frames",
+              "zero_frames", "malformed_extra_chunk", "eight_bit", "zero_rate", "string_file", "missing_file"):
         assert statuses[k] == 400, f"{k} returned {statuses[k]}"
     assert statuses["valid"] == (200, {"text": "decoded:16@16000"})
+
+
+def test_load_tts_rejects_breeze_weights_with_preset_voice():
+    with pytest.raises(ValueError, match="Breeze TTS 2"):
+        speech.load_tts("mlx", "mlx-community/Breeze-TTS-2-mlx-8bit", "aiden")
+
+
+def test_locked_iter_releases_stream_lock_even_when_close_raises():
+    import threading
+    lock, stream_lock = threading.Lock(), threading.Lock()
+
+    class BadCloseIter:
+        def __iter__(self):
+            return self
+        def __next__(self):
+            return 1
+        def close(self):
+            raise RuntimeError("cleanup boom")
+
+    gen = speech._locked_iter(lambda: BadCloseIter(), lock, stream_lock)
+    assert next(gen) == 1
+    assert stream_lock.locked()
+    with pytest.raises(RuntimeError, match="cleanup boom"):
+        gen.close()
+    assert not stream_lock.locked() and not lock.locked()
 
 
 def test_cli_stt_backend_alone_enables_stt():
