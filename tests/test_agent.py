@@ -62,3 +62,85 @@ def test_llm_node_drops_prior_silence_nudge_messages(monkeypatch):
     ids = [item[0] for item in seen[0]]
     assert "nudge-1" not in ids and "a-1" in ids and "u-2" in ids
     assert any(item.id == "nudge-1" for item in ctx.items)  # original ctx untouched
+
+
+def test_make_llm_sets_model_max_tokens_and_stop_tokens_without_changing_speech_section():
+    from livekit.agents import NOT_GIVEN
+
+    # Default config: MODEL_MAX_TOKENS=256, SPEECH_SECTION stays False (0), clean stop tokens applied.
+    cfg = config({})
+    assert cfg["MODEL_MAX_TOKENS"] == 256
+    assert cfg["SPEECH_SECTION"] is False
+    model = agent.make_llm(cfg)
+    assert model._opts.max_completion_tokens == 256
+    assert model._opts.extra_body["max_tokens"] == 256
+    assert model._opts.extra_body["stop"] == ["<turn|>"]
+    assert model._opts.extra_body["stop_token_ids"] == [1, 106]
+    # Original cfg["MODEL_EXTRA_BODY"] is never mutated.
+    assert cfg["MODEL_EXTRA_BODY"] == {"chat_template_kwargs": {"enable_thinking": False}}
+
+    # Env override: custom MODEL_MAX_TOKENS.
+    cfg_custom = config({"MODEL_MAX_TOKENS": "128"})
+    model_custom = agent.make_llm(cfg_custom)
+    assert model_custom._opts.max_completion_tokens == 128
+    assert model_custom._opts.extra_body["max_tokens"] == 128
+
+    # MODEL_MAX_TOKENS=0 disables the cap cleanly while keeping stop tokens.
+    cfg_uncapped = config({"MODEL_MAX_TOKENS": "0"})
+    model_uncapped = agent.make_llm(cfg_uncapped)
+    assert model_uncapped._opts.max_completion_tokens is NOT_GIVEN
+    assert "max_tokens" not in model_uncapped._opts.extra_body
+    assert model_uncapped._opts.extra_body["stop"] == ["<turn|>"]
+
+    # Hosted OpenAI API omits vLLM-only stop_token_ids / duplicate max_tokens while keeping max_completion_tokens & stop.
+    cfg_oa = config({
+        "MODEL_BASE_URL": "https://api.openai.com/v1",
+        "MODEL_API_KEY": "sk-test",
+        "MODEL_EXTRA_BODY": "{}",
+    })
+    model_oa = agent.make_llm(cfg_oa)
+    assert model_oa._opts.max_completion_tokens == 256
+    assert "max_tokens" not in model_oa._opts.extra_body
+    assert "stop_token_ids" not in model_oa._opts.extra_body
+    assert model_oa._opts.extra_body["stop"] == ["<turn|>"]
+
+    # End-to-end chat() dispatch forwards max_completion_tokens and extra_body to completions.create.
+    seen_kwargs = []
+
+    class _EmptyStream:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        async def close(self):
+            return None
+
+    async def fake_create(**kwargs):
+        seen_kwargs.append(kwargs)
+        return _EmptyStream()
+
+    async def send_once():
+        wired = agent.make_llm(cfg)
+        wired._client.chat.completions.create = fake_create
+        try:
+            chat_ctx = llm.ChatContext([llm.ChatMessage(role="user", content=["Hey there"])])
+            async with wired.chat(chat_ctx=chat_ctx) as stream:
+                async for _ in stream:
+                    pass
+        finally:
+            await wired.aclose()
+
+    asyncio.run(send_once())
+    assert len(seen_kwargs) == 1
+    assert seen_kwargs[0]["max_completion_tokens"] == 256
+    assert seen_kwargs[0]["extra_body"]["max_tokens"] == 256
+    assert seen_kwargs[0]["extra_body"]["stop"] == ["<turn|>"]
+    assert seen_kwargs[0]["extra_body"]["stop_token_ids"] == [1, 106]

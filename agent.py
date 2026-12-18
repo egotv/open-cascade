@@ -95,6 +95,38 @@ def make_stt(cfg):
                       model=model or ("local" if p == "local" else "whisper-1"), use_realtime=False, **extra)
 
 
+DEFAULT_STOP_STRINGS = ("<turn|>",)
+GEMMA4_STOP_TOKEN_IDS = (1, 106)
+
+
+def _llm_extra_body(cfg):
+    """Merge MODEL_MAX_TOKENS fallback and clean Gemma-4 stop tokens without mutating cfg['MODEL_EXTRA_BODY']."""
+    extra = dict(cfg["MODEL_EXTRA_BODY"])
+    base_url = (cfg.get("MODEL_BASE_URL") or "").lower()
+    is_openai_hosted = "api.openai.com" in base_url
+    max_tokens = cfg["MODEL_MAX_TOKENS"]
+    if max_tokens > 0 and not is_openai_hosted:
+        extra.setdefault("max_tokens", max_tokens)
+    extra.setdefault("stop", list(DEFAULT_STOP_STRINGS))
+    if not is_openai_hosted and "chat_template_kwargs" in extra:
+        extra.setdefault("stop_token_ids", list(GEMMA4_STOP_TOKEN_IDS))
+    return extra
+
+
+def make_llm(cfg):
+    """Build the OpenAI-compatible LLM client with explicit MODEL_MAX_TOKENS cap and clean stop-token handling."""
+    kwargs = {
+        "model": cfg["MODEL_NAME"],
+        "base_url": cfg["MODEL_BASE_URL"],
+        "api_key": cfg["MODEL_API_KEY"],
+        "temperature": cfg["MODEL_TEMPERATURE"],
+        "extra_body": _llm_extra_body(cfg),
+    }
+    if cfg["MODEL_MAX_TOKENS"] > 0:
+        kwargs["max_completion_tokens"] = cfg["MODEL_MAX_TOKENS"]
+    return openai.LLM(**kwargs)
+
+
 def make_tts(cfg):
     p, model, voice = cfg["TTS_PROVIDER"], cfg["TTS_MODEL"], cfg["TTS_VOICE"]
     if p == "cartesia":
@@ -159,8 +191,7 @@ async def entrypoint(ctx: JobContext):
     voice = caller.attributes.get("voice")
     session = AgentSession(
         stt=make_stt(CFG),
-        llm=openai.LLM(model=CFG["MODEL_NAME"], base_url=CFG["MODEL_BASE_URL"], api_key=CFG["MODEL_API_KEY"],
-                       temperature=CFG["MODEL_TEMPERATURE"], extra_body=CFG["MODEL_EXTRA_BODY"]),
+        llm=make_llm(CFG),
         tts=make_tts({**CFG, "TTS_VOICE": voice} if voice else CFG),
         tts_text_transforms=make_tts_transforms(CFG),
         vad=ctx.proc.userdata["vad"],

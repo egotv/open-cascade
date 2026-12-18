@@ -69,7 +69,11 @@ _THINK_OPEN = (
 )
 _LINE_PREFIX = re.compile(r"[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+\.[ \t]+)")
 _LINE_PREFIX_MAYBE = re.compile(r"[ \t]*(?:#{1,6}|>|[-*+]|\d+\.?)?$")
-_SPECIAL_TAG = re.compile(r"</think>|<\|[^|<>]{1,40}\|>", re.I)
+_SPECIAL_TAG = re.compile(
+    r"</think>|<\|[^|<>]{1,40}\|>|<\|(?:channel|turn|tool_call|tool_response|call|response)>(?:(?:model|user|system)[ \t]*\r?\n)?|<(?:channel|turn|tool_call|tool_response|call|response)\|>",
+    re.I,
+)
+_ASYM_CLOSE_TAGS = ("<channel|>", "<turn|>", "<call|>", "<response|>", "<tool_call|>", "<tool_response|>")
 
 
 def _draw(seed, weights):
@@ -216,12 +220,22 @@ class TtsSanitizer:
                     continue
                 m = _SPECIAL_TAG.match(self._buf)
                 if m:
+                    tag_low = m.group(0).lower()
+                    rest = self._buf[m.end():].lower()
+                    if not flushing and tag_low == "<|channel>" and "thought".startswith(rest):
+                        break
+                    if not flushing and tag_low == "<|turn>" and any(
+                        hdr.startswith(rest) for hdr in ("model\n", "user\n", "system\n", "model\r\n", "user\r\n", "system\r\n")
+                    ):
+                        break
                     self._buf = self._buf[m.end():]
                     continue
                 if not flushing and len(self._buf) < 42 and (
                     any(opener.startswith(low) for opener, _ in _THINK_OPEN)
+                    or any(tag.startswith(low) for tag in _ASYM_CLOSE_TAGS)
                     or "</think>".startswith(low)
                     or (low.startswith("<|") and ">" not in low)
+                    or (low.startswith("<|turn>") and len(low) < 16 and "\n" not in low)
                 ):
                     break
                 self._emit("<", out)
@@ -368,7 +382,8 @@ def nudge(session, said, log, hang_up):
 
 DEFAULTS = {
     "MODEL_BASE_URL": "http://127.0.0.1:8000/v1", "MODEL_API_KEY": "none", "MODEL_NAME": "call",
-    "MODEL_TEMPERATURE": "0.9", "MODEL_EXTRA_BODY": '{"chat_template_kwargs": {"enable_thinking": false}}',
+    "MODEL_TEMPERATURE": "0.9", "MODEL_MAX_TOKENS": "256",
+    "MODEL_EXTRA_BODY": '{"chat_template_kwargs": {"enable_thinking": false}}',
     "STT_PROVIDER": "local", "STT_MODEL": "", "STT_LANGUAGE": "", "STT_BASE_URL": "", "STT_API_KEY": "",
     "TTS_PROVIDER": "local", "TTS_MODEL": "", "TTS_VOICE": "", "TTS_BASE_URL": "", "TTS_API_KEY": "",
     "TTS_FORM": "json", "TTS_SAMPLE_RATE": "24000",
@@ -401,6 +416,13 @@ def config(env):
     for k in FLAGS:
         cfg[k] = cfg[k] == "1"
     cfg["MODEL_TEMPERATURE"] = float(cfg["MODEL_TEMPERATURE"])
+    try:
+        max_tokens = int(cfg["MODEL_MAX_TOKENS"])
+    except ValueError:
+        raise ValueError(f"MODEL_MAX_TOKENS={cfg['MODEL_MAX_TOKENS']!r}: must be a non-negative integer") from None
+    if max_tokens < 0:
+        raise ValueError(f"MODEL_MAX_TOKENS={max_tokens}: must be >= 0")
+    cfg["MODEL_MAX_TOKENS"] = max_tokens
     try:
         cfg["MODEL_EXTRA_BODY"] = json.loads(cfg["MODEL_EXTRA_BODY"])
     except ValueError as e:

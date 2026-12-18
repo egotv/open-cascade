@@ -347,6 +347,9 @@ def test_sanitize_prompt_collapses_extreme_override_spam():
     ("<|content_thinking|>never closes", False, ""),
     ("<|thought|>hidden<|end_of_thought|>Hi.", False, "Hi."),
     ("<|channel>thought\npondering<channel|>Okay, got it.", False, "Okay, got it."),
+    ("<channel|>Hey there.", False, "Hey there."),
+    ("Yeah, totally.<turn|>", False, "Yeah, totally."),
+    ("<|turn>model\nHey.", False, "Hey."),
     ("Hello. [laugh]", False, "Hello."),
     ("Oh [laughs], sorry! [sigh]", False, "Oh, sorry!"),
     ("[heavy breathing]", False, ""),
@@ -371,3 +374,21 @@ def test_tts_sanitizer_whole_and_char_stream(raw, keep_laughter, want):
 def test_stt_language_config_default_and_override():
     assert config({})["STT_LANGUAGE"] == ""
     assert config({**KEYS, "STT_LANGUAGE": "multi"})["STT_LANGUAGE"] == "multi"
+
+
+def test_model_max_tokens_config_default_override_and_validation():
+    assert config({})["MODEL_MAX_TOKENS"] == 256
+    assert config({"MODEL_MAX_TOKENS": "192"})["MODEL_MAX_TOKENS"] == 192
+    assert config({"MODEL_MAX_TOKENS": "0"})["MODEL_MAX_TOKENS"] == 0
+    assert config({})["SPEECH_SECTION"] is False
+    with pytest.raises(ValueError, match="MODEL_MAX_TOKENS"):
+        config({"MODEL_MAX_TOKENS": "-1"})
+    with pytest.raises(ValueError, match="MODEL_MAX_TOKENS"):
+        config({"MODEL_MAX_TOKENS": "abc"})
+
+
+def test_speech_md_uses_v4_wording():
+    text = system_prompt("x", {**CFG, "SPEECH_SECTION": True})
+    assert "word or two" not in text
+    assert "Ellipses for a breath." not in text
+    assert "Match the moment: a quick reaction can be a few words" in text
