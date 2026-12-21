@@ -65,13 +65,19 @@ def test_plan_stt_model_variants_and_cpu_parakeet_fallback():
     assert stop is None and "istupakov/parakeet-tdt-0.6b-v3-onnx (0.67 GB)" in lines_cpu[0]
 
 
-def up(tmp_path, env, stdin=subprocess.DEVNULL):
-    """./up.sh in a copy of the repo, with a PATH that has no uv"""
+def up(tmp_path, env, stdin=subprocess.DEVNULL, mem_gb=48):
+    """./up.sh in a copy of the repo, with a PATH that has no uv and deterministic memory detection"""
     for f in ("up.sh", ".env.example"):
         shutil.copy(REPO / f, tmp_path)
     shutil.copytree(REPO / "serve" / "voices", tmp_path / "serve" / "voices", dirs_exist_ok=True)
+    bin_dir = tmp_path / "_bin"
+    bin_dir.mkdir(exist_ok=True)
+    # Provide a deterministic sysctl stub so tests behave identically on 36 GB and 256 GB Macs
+    sysctl_stub = bin_dir / "sysctl"
+    sysctl_stub.write_text(f"#!/bin/sh\necho {int(mem_gb * 1024**3)}\n")
+    sysctl_stub.chmod(0o755)
     return subprocess.run(["bash", "up.sh"], cwd=tmp_path, stdin=stdin, capture_output=True, text=True, timeout=30,
-                          env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), **env})
+                          env={"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), **env})
 
 
 def accepted(tmp_path):
@@ -79,8 +85,10 @@ def accepted(tmp_path):
 
 
 NO_UV = pytest.mark.skipif(bool(shutil.which("uv", path="/usr/bin:/bin")), reason="uv in /usr/bin")
-BREEZE, TURN, PARAKEET, MODEL, HOSTED_LINE = ("Breeze TTS 2 weights", "The turn detector", "NVIDIA Parakeet", "The call model",
-                                              "A hosted service")
+BREEZE, DRAMA3, TURN, PARAKEET, MODEL, HOSTED_LINE = (
+    "Breeze TTS 2 weights", "Fish Audio Drama 3", "The turn detector", "NVIDIA Parakeet", "The call model",
+    "A hosted service",
+)
 
 
 @NO_UV
@@ -238,3 +246,106 @@ def test_docker_compose_speech_command_respects_providers(tmp_path):
     # Both hosted: exits cleanly without launching speech.sh
     out_none = run_cmd({"STT_PROVIDER": "deepgram", "STT_MODEL": "nova-3", "TTS_PROVIDER": "cartesia", "TTS_MODEL": "sonic-3", "TTS_VOICE": "v1"})
     assert all(not line.startswith("<cuda>") for line in out_none)
+
+    # drama3 service command runs serve/drama3.sh only when TTS_PROVIDER=local and TTS_MODEL selects Drama 3
+    d3_cmd = compose["services"]["drama3"]["command"]
+    assert d3_cmd[:2] == ["sh", "-c"]
+    d3_shell = d3_cmd[2].replace("$$", "$")
+    (tmp_path / "serve" / "drama3.sh").write_text('#!/bin/sh\nprintf "DRAMA3:<%s>:<%s>\\n" "$1" "$2"\n')
+
+    def run_d3(env):
+        return subprocess.run(["sh", "-c", d3_shell], cwd=tmp_path, capture_output=True, text=True, check=True, env=env).stdout.splitlines()
+
+    assert run_d3({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3"}) == ["DRAMA3:<drama3>:<8302>"]
+    assert run_d3({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3-int4"}) == ["DRAMA3:<drama3-int4>:<8302>"]
+    assert all(not l.startswith("DRAMA3:") for l in run_d3({"TTS_PROVIDER": "local", "TTS_MODEL": ""}))
+    assert all(not l.startswith("DRAMA3:") for l in run_d3({"TTS_PROVIDER": "local", "TTS_MODEL": "breeze"}))
+    assert all(not l.startswith("DRAMA3:") for l in run_d3({"TTS_PROVIDER": "cartesia", "TTS_MODEL": "drama3"}))
+
+
+@NO_UV
+def test_up_drama3_licence_notice_mika_vs_custom_clip_and_aiden_shortcut(tmp_path):
+    # Explicit TTS_MODEL=drama3 with default mika clip requires BOTH drama3 (FACL v1.0 + hosted ban) and breeze (mika.wav)
+    r = up(tmp_path, {"TTS_MODEL": "drama3"})
+    assert r.returncode == 2
+    assert DRAMA3 in r.stdout and "FACL v1.0" in r.stdout and "USD 500,000" in r.stdout and "Built with Fish Audio" in r.stdout
+    assert "API/SDK/SaaS" in r.stdout
+    assert BREEZE in r.stdout and "use the local voice aiden" in r.stdout
+
+    # Supplying your own consented clip clears BreezeBlue's notice while keeping Drama 3's FACL v1.0 notice
+    d_custom = tmp_path / "custom"
+    d_custom.mkdir()
+    (d_custom / "serve" / "voices").mkdir(parents=True)
+    (d_custom / "serve" / "voices" / "myvoice.wav").write_bytes(b"RIFF")
+    (d_custom / "serve" / "voices" / "myvoice.txt").write_text("hi\n")
+    r_custom = up(d_custom, {"TTS_MODEL": "drama3", "TTS_VOICE": "myvoice"})
+    assert r_custom.returncode == 2 and DRAMA3 in r_custom.stdout and BREEZE not in r_custom.stdout
+    assert "use the local voice aiden" in r_custom.stdout
+
+    # Terminal 'a' shortcut switches to aiden and clears TTS_MODEL=drama3
+    d_a = tmp_path / "shortcut"
+    d_a.mkdir()
+    master, slave = os.openpty()
+    os.write(master, b"a\n")
+    r_a = up(d_a, {"TTS_MODEL": "drama3", "NO_INSTALL": "1"}, stdin=slave)
+    os.close(master), os.close(slave)
+    env_text = (d_a / ".env").read_text()
+    assert r_a.returncode == 1 and "\nTTS_VOICE=aiden\n" in env_text and "\nTTS_MODEL=\n" in env_text
+    assert accepted(d_a) == "model,turn-detector"
+
+
+@NO_UV
+def test_up_auto_drama3_on_large_mac_and_breeze_override(tmp_path):
+    import platform as _plat
+    if not (_plat.system() == "Darwin" and _plat.machine() == "arm64"):
+        pytest.skip("Apple Silicon host check")
+    r_big = up(tmp_path, {}, mem_gb=128)
+    assert r_big.returncode == 2 and DRAMA3 in r_big.stdout and BREEZE in r_big.stdout
+
+    d_pin = tmp_path / "pin_breeze"
+    d_pin.mkdir()
+    r_pin = up(d_pin, {"TTS_MODEL": "breeze"}, mem_gb=128)
+    assert r_pin.returncode == 2 and BREEZE in r_pin.stdout and DRAMA3 not in r_pin.stdout
+
+
+def test_up_runtime_licence_guard_blocks_drama3_dotenv_interpolation(tmp_path):
+    """Hard guard after eval "$plan" catches python-dotenv interpolation resolving TTS_MODEL=drama3."""
+    uv_bin = shutil.which("uv")
+    if not uv_bin:
+        pytest.skip("uv not installed")
+    for f in ("up.sh", ".env.example", "pyproject.toml", "uv.lock"):
+        if (REPO / f).exists():
+            shutil.copy(REPO / f, tmp_path)
+    shutil.copytree(REPO / "kit", tmp_path / "kit")
+    shutil.copytree(REPO / "serve" / "voices", tmp_path / "serve" / "voices", dirs_exist_ok=True)
+    os.symlink(REPO / ".venv", tmp_path / ".venv")
+    bin_dir = tmp_path / "_bin"
+    bin_dir.mkdir()
+    sysctl_stub = bin_dir / "sysctl"
+    sysctl_stub.write_text(f"#!/bin/sh\necho {128 * 1024**3}\n")
+    sysctl_stub.chmod(0o755)
+    (tmp_path / ".env").write_text(
+        "ACCEPT_LICENCES=breeze,hosted,turn-detector\n"
+        "MODEL_BASE_URL=https://api.example.com/v1\n"
+        "STT_PROVIDER=deepgram\n"
+        "DEEPGRAM_API_KEY=k\n"
+        "D3=drama3\n"
+        "TTS_MODEL=${D3}\n"
+    )
+    r = subprocess.run(
+        ["bash", "up.sh"], cwd=tmp_path, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        env={"PATH": f"{bin_dir}:{Path(uv_bin).parent}:/usr/sbin:/usr/bin:/bin", "HOME": str(tmp_path), "NO_INSTALL": "1",
+             "UV_OFFLINE": "1", "UV_NO_SYNC": "1"},
+    )
+    assert r.returncode == 2 and "Licence acceptance required for: drama3" in r.stdout, r.stdout + r.stderr
+
+
+def test_drama3_sh_uses_relocatable_venv_and_speech_sh_skips_bad_drama3_spawn():
+    d3_text = (REPO / "serve" / "drama3.sh").read_text()
+    assert "--relocatable" in d3_text
+    assert 'exec "$venv/bin/python" "$venv/bin/sgl-omni" serve' in d3_text
+    sp_text = (REPO / "serve" / "speech.sh").read_text()
+    assert "--tts=*" in sp_text and "cleanup_drama3" in sp_text
+    up_text = (REPO / "up.sh").read_text()
+    assert "DRAMA3_URL" in up_text and "DRAMA3_VENV" in up_text and "DRAMA3_PORT" in up_text
+    assert "using configured DRAMA3_URL" in up_text

@@ -602,3 +602,193 @@ def test_mlx_tts_streams_do_not_interleave_while_stt_runs_between_chunks(monkeyp
         ["X:0", "X:1", "X:2", "Y:0", "Y:1", "Y:2"],
         ["Y:0", "Y:1", "Y:2", "X:0", "X:1", "X:2"],
     ), events
+
+
+def test_drama3_mlx_loader_resamples_44100_to_24000_skips_empty_and_rejects_instructions(monkeypatch):
+    """load_drama3('mlx', ...) loads via mlx-audio, passes first_chunk_frames=4, resamples 44.1 kHz -> 24 kHz,
+    skips empty final chunks, and rejects voice-design instructions."""
+    import numpy as np
+    loaded, calls, limits = [], [], []
+
+    class FakeDrama3Model:
+        sample_rate = 44100
+
+        def generate(self, **kw):
+            calls.append(kw)
+            # Yield one 0.1 s chunk at 44100 Hz (4410 samples) and one empty final chunk (like mlx_audio fish_drama3)
+            tone = (0.5 * np.sin(2 * np.pi * 440 * np.arange(4410, dtype=np.float32) / 44100)).astype(np.float32)
+            yield type("R", (), {"audio": tone, "sample_rate": 44100})()
+            yield type("R", (), {"audio": np.zeros((0,), dtype=np.float32), "sample_rate": 44100})()
+
+    core = type(sys)("mlx.core")
+    core.set_cache_limit = limits.append
+    tts_utils = type(sys)("mlx_audio.tts.utils")
+    tts_utils.load_model = lambda name: loaded.append(name) or FakeDrama3Model()
+    for m in ("mlx", "mlx_audio", "mlx_audio.tts"):
+        monkeypatch.setitem(sys.modules, m, type(sys)(m))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    monkeypatch.setitem(sys.modules, "mlx_audio.tts.utils", tts_utils)
+
+    speak = speech.load_tts("mlx", "drama3", "mika")
+    assert loaded == ["mlx-community/fish-audio-drama-3-4bit"]
+    assert limits == [2 * 1024**3]
+    assert len(calls) == 1 and calls[0]["text"] == "Okay." and calls[0]["stream"] is True and calls[0]["first_chunk_frames"] == 4
+
+    chunks = list(speak("Hi [laughs]!", "mika"))
+    assert len(chunks) >= 1  # empty final chunk skipped
+    pcm_samples = np.frombuffer(b"".join(chunks), dtype=np.int16)
+    # 4410 samples @ 44100 Hz (0.1 s) -> 2400 samples @ 24000 Hz
+    assert abs(len(pcm_samples) - 2400) <= 2
+    assert calls[-1]["ref_audio"] == os.path.join(speech.VOICES, "mika.wav")
+    assert calls[-1]["ref_text"] == open(os.path.join(speech.VOICES, "mika.txt")).read().strip()
+
+    with pytest.raises(ValueError, match="does not support voice design"):
+        next(speak("Hi.", "mika", "a warm narrator"))
+
+    with pytest.raises(ValueError, match="clip voice"):
+        speech.load_tts("mlx", "drama3", "aiden")
+    with pytest.raises(ValueError, match="NVIDIA build"):
+        speech.resolve_drama3("mlx", "fishaudio/drama-3-int4")
+    with pytest.raises(ValueError, match="MLX build"):
+        speech.resolve_drama3("cuda", "mlx-community/fish-audio-drama-3-4bit")
+
+
+def test_stream_resampler_matches_offline_with_zero_boundary_clicks_and_zero_drift():
+    """Stateful _StreamResampler across arbitrary uneven chunk sizes matches offline polyphase filtering with zero clicks."""
+    import numpy as np
+    t = np.arange(44100, dtype=np.float32) / 44100.0  # 1.0 s @ 44.1 kHz
+    sig = (0.7 * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32)
+    # Feed uneven odd chunk sizes (4096, 137, 2003, 500, ...)
+    rs = speech._StreamResampler(44100, 24000)
+    sizes = [4096, 137, 2003, 500, 3111, 77, 8192, 999, 15000]
+    pieces, pos = [], 0
+    for sz in sizes:
+        pieces.append(rs.push(sig[pos : pos + sz]))
+        pos += sz
+    pieces.append(rs.push(sig[pos:]))
+    pieces.append(rs.flush())
+    streamed = np.concatenate(pieces)
+    assert len(streamed) == 24000  # exact zero sample-count drift
+    # Compare against single-shot reference with identical filter
+    ref_rs = speech._StreamResampler(44100, 24000)
+    offline = np.concatenate([ref_rs.push(sig), ref_rs.flush()])
+    assert len(offline) == 24000
+    if speech._get_scipy_fir() is not None:
+        assert float(np.max(np.abs(streamed - offline))) < 1e-5
+        # Verify smooth 440 Hz sinusoid in interior (no clicks/steps at chunk boundaries)
+        diff2 = np.diff(streamed[200:-200], n=2)
+        expected_max = 0.7 * (2 * np.pi * 440.0 / 24000.0) ** 2
+        assert float(np.max(np.abs(diff2))) < expected_max * 1.15
+
+
+def test_drama3_cuda_proxy_streams_and_resamples_odd_chunks():
+    """load_drama3('cuda', ...) proxies /v1/audio/speech to sglang-omni, sends model field, handles odd-byte
+    streaming boundaries, resamples 44.1 kHz -> 24 kHz 16-bit mono PCM, and rejects voice-design instructions."""
+    import numpy as np
+    seen_payloads = []
+    # 0.2 s sine wave at 44100 Hz -> 8820 int16 samples (17640 bytes)
+    t = np.arange(8820, dtype=np.float32) / 44100.0
+    raw_pcm = (np.sin(2 * np.pi * 440.0 * t) * 16000).astype(np.int16).tobytes()
+
+    async def fake_sgl_omni(request):
+        seen_payloads.append(await request.json())
+        resp = web.StreamResponse(headers={"Content-Type": "audio/pcm"})
+        await resp.prepare(request)
+        # Send odd-sized pieces to test carry-byte alignment
+        await resp.write(raw_pcm[:4097])
+        await resp.write(raw_pcm[4097:10001])
+        await resp.write(raw_pcm[10001:])
+        await resp.write_eof()
+        return resp
+
+    async def run():
+        mock_app = web.Application()
+        mock_app.router.add_post("/v1/audio/speech", fake_sgl_omni)
+        runner = web.AppRunner(mock_app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            loop = asyncio.get_running_loop()
+            speak = await loop.run_in_executor(None, speech.load_tts, "cuda", "drama3", "mika", f"http://127.0.0.1:{port}")
+            chunks = await loop.run_in_executor(None, lambda: list(speak("Hello [laughs]!", "mika")))
+            return speak, chunks
+        finally:
+            await runner.cleanup()
+
+    speak, chunks = asyncio.run(run())
+    assert len(seen_payloads) == 2  # warmup + actual line
+    req = seen_payloads[-1]
+    assert req["model"] == speech.DRAMA3["cuda"]
+    assert req["input"] == "Hello [laughs]!"
+    assert req["response_format"] == "pcm" and req["stream"] is True
+    assert len(req["references"]) == 1 and req["references"][0]["audio_path"].endswith("mika.wav")
+    assert req["references"][0]["text"] == open(os.path.join(speech.VOICES, "mika.txt")).read().strip()
+
+    all_pcm = np.frombuffer(b"".join(chunks), dtype=np.int16)
+    # 0.2 s @ 24000 Hz = exact 4800 samples
+    assert len(all_pcm) == 4800
+    assert int(np.max(np.abs(all_pcm))) > 10000
+
+    with pytest.raises(ValueError, match="does not support voice design"):
+        next(speak("Hi.", "mika", "a calm voice"))
+
+
+def test_drama3_cuda_proxy_preserves_retryable_status_and_bad_txt_returns_400(monkeypatch, tmp_path):
+    """Upstream 408/409/429 are preserved for LiveKit retry; missing/empty/non-UTF-8 .txt returns HTTP 400 (not 500)."""
+    (tmp_path / "mika.wav").write_bytes(b"RIFF")
+    (tmp_path / "mika.txt").write_text("hello world\n", encoding="utf-8")
+    (tmp_path / "notxt.wav").write_bytes(b"RIFF")
+    (tmp_path / "emptytxt.wav").write_bytes(b"RIFF")
+    (tmp_path / "emptytxt.txt").write_text("   \n", encoding="utf-8")
+    (tmp_path / "badutf8.wav").write_bytes(b"RIFF")
+    (tmp_path / "badutf8.txt").write_bytes(b"\xff\xfe\xfd")
+    monkeypatch.setattr(speech, "VOICES", str(tmp_path))
+
+    mode = ["ok"]
+
+    async def fake_sgl_omni(request):
+        if mode[0] == "409":
+            return web.Response(status=409, text="busy")
+        if mode[0] == "429":
+            return web.Response(status=429, text="rate limited")
+        if mode[0] == "408":
+            return web.Response(status=408, text="timeout")
+        if mode[0] == "sse":
+            return web.Response(status=200, text="data: nope", content_type="text/event-stream")
+        return web.Response(status=200, body=b"\0\0" * 1000, content_type="audio/pcm")
+
+    async def run():
+        up_app = web.Application()
+        up_app.router.add_post("/v1/audio/speech", fake_sgl_omni)
+        up_runner = web.AppRunner(up_app)
+        await up_runner.setup()
+        up_site = web.TCPSite(up_runner, "127.0.0.1", 0)
+        await up_site.start()
+        up_port = up_site._server.sockets[0].getsockname()[1]
+
+        loop = asyncio.get_running_loop()
+        speak = await loop.run_in_executor(None, speech.load_drama3, "cuda", "drama3", f"http://127.0.0.1:{up_port}")
+        sp_runner = web.AppRunner(speech.app(None, speak))
+        await sp_runner.setup()
+        sp_site = web.TCPSite(sp_runner, "127.0.0.1", 0)
+        await sp_site.start()
+        sp_port = sp_site._server.sockets[0].getsockname()[1]
+        out = {}
+        try:
+            async with aiohttp.ClientSession() as s:
+                for v in ("notxt", "emptytxt", "badutf8"):
+                    async with s.post(f"http://127.0.0.1:{sp_port}/v1/audio/speech", json={"input": "hi", "voice": v}) as r:
+                        out[v] = r.status
+                for m in ("409", "429", "408", "sse"):
+                    mode[0] = m
+                    async with s.post(f"http://127.0.0.1:{sp_port}/v1/audio/speech", json={"input": "hi", "voice": "mika"}) as r:
+                        out[m] = r.status
+        finally:
+            await sp_runner.cleanup()
+            await up_runner.cleanup()
+        return out
+
+    res = asyncio.run(run())
+    assert res == {"notxt": 400, "emptytxt": 400, "badutf8": 400, "409": 409, "429": 429, "408": 408, "sse": 502}

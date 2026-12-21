@@ -38,8 +38,14 @@ def test_tts_transforms_strip_leaks_and_keep_cartesia_laughter_only():
 
     cartesia_cfg = config({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"})
     local_cfg = config({"TTS_PROVIDER": "local"})
+    drama3_cfg = config({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3"})
+    drama3_off_cfg = config({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3", "TTS_STAGE_TAGS": "0"})
+    stage_on_cfg = config({"TTS_PROVIDER": "local", "TTS_MODEL": "breeze", "TTS_STAGE_TAGS": "1"})
     assert asyncio.run(run(cartesia_cfg)) == "Oh hey [laughter]!"
     assert asyncio.run(run(local_cfg)) == "Oh hey!"
+    assert asyncio.run(run(drama3_cfg)) == "Oh [laughs] hey [laughs]!"
+    assert asyncio.run(run(drama3_off_cfg)) == "Oh hey!"
+    assert asyncio.run(run(stage_on_cfg)) == "Oh [laughs] hey [laughs]!"
 
 
 def test_llm_node_drops_prior_silence_nudge_messages(monkeypatch):

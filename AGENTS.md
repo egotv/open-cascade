@@ -2,14 +2,17 @@
 
 open-cascade is a voice-call engine: a browser page calls a LiveKit room, an agent turns the caller's speech into text
 (Qwen3-ASR 0.6B, Apache-2.0, 52+ languages), asks a chat model (our Gemma 4 31B call fine-tune, or any OpenAI-compatible
-endpoint) and speaks the reply (Breeze TTS 2). Everything can run on one Apple Silicon Mac or one Linux machine with an
-NVIDIA GPU, with no accounts.
+endpoint) and speaks the reply (Breeze TTS 2, or Fish Audio Drama 3 on large hardware / via `TTS_MODEL=drama3`).
+Everything can run on one Apple Silicon Mac or one Linux machine with an NVIDIA GPU, with no accounts.
 
 ## The rule on licences
 
 Before you set `ACCEPT_LICENCES=1`, show your user the licence notice that `./up.sh` prints (or `THIRD-PARTY.md`) and get
-their yes. Never accept for them. If they decline the default voice's terms (Breeze TTS 2: research and non-commercial use
-only), use `TTS_VOICE=aiden` (Apache-2.0) or a hosted voice.
+their yes. Never accept for them. If they decline Breeze TTS 2 (research and non-commercial use only) or Fish Audio
+Drama 3 (`FACL v1.0`, royalty-free commercial use only under USD 500,000 annual revenue, `"Built with Fish Audio"`
+attribution, prior consent for real voices, hosted TTS/cloning API/SaaS ban outside your own product's characters), use
+`TTS_VOICE=aiden` (Apache-2.0) or a hosted voice. Note that `serve/voices/mika.wav` is BreezeBlue output, so supplying a
+consented custom clip clears BreezeBlue's notice when running Drama 3.
 
 ## The one command
 
@@ -26,26 +29,29 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 | `NO_INSTALL=1` | do not install `uv` or `livekit-server`: print the installer command and stop |
 | `MODEL_WEIGHTS=<HF id or folder>` | the model build; blank = `./up.sh` picks one for this machine and says why |
 | `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` | use a model endpoint you already have; then no model is served here |
-| `STT_PROVIDER`, `STT_MODEL`, `STT_LANGUAGE`, `TTS_PROVIDER`, `TTS_VOICE` | speech to text and voice: `local` (Qwen3-ASR 0.6B default, `1.7b`, or `parakeet` CPU fallback; `STT_LANGUAGE` blank/`auto` or ISO code) or a hosted provider (README, Choosing providers) |
+| `STT_PROVIDER`, `STT_MODEL`, `STT_LANGUAGE`, `TTS_PROVIDER`, `TTS_MODEL`, `TTS_VOICE`, `TTS_STAGE_TAGS` | speech to text and voice: `local` (Qwen3-ASR 0.6B default, `1.7b`, or `parakeet` CPU fallback; `TTS_MODEL` blank = Breeze on 48–64 GB Macs / 48–80 GB GPUs or Drama 3 auto-selected on 96 GB+ Macs / 141 GB H200 / 2x 80 GB GPUs; `drama3`/`drama3-8bit`/`drama3-bf16`/`drama3-int4`/`breeze`; `TTS_STAGE_TAGS` auto-keeps Drama 3 vocal cues) or hosted providers (README, Choosing providers) |
 
 ## What it does, in order
 
-1. Makes `.env` if missing. Prints the licence notice for the parts this setup downloads or runs (the Breeze voice,
-   the model, the turn detector, a hosted service, or Parakeet if `STT_MODEL=parakeet`), only those not accepted before:
-   `y` accept, `a` use the voice `aiden` (when Breeze is listed), `q` quit. A part added later (say, back to the Breeze
-   voice) is asked for on its own. No terminal and no `ACCEPT_LICENCES=1`: exit code 2, nothing downloaded.
+1. Makes `.env` if missing. Prints the licence notice for the parts this setup downloads or runs (Breeze TTS 2, Fish
+   Audio Drama 3, the model, the turn detector, a hosted service, or Parakeet if `STT_MODEL=parakeet`), only those not
+   accepted before: `y` accept, `a` use the Apache-2.0 voice `aiden` (when Breeze or Drama 3 is listed), `q` quit. A part
+   added later is asked for on its own. No terminal and no `ACCEPT_LICENCES=1`: exit code 2, nothing downloaded.
 2. Installs `uv` (`curl -LsSf https://astral.sh/uv/install.sh | sh`) if missing, then makes `.venv` (about 0.4 GB).
-3. Picks the model build: Mac 64 GB+ 6-bit MLX (24.9 GB), 48 GB 4-bit MLX (17.3 GB); NVIDIA 70 GB+ merged weights
-   (62.5 GB, FP8 at load), 44 GB+ the same with `MAX_LEN=2000` (with local voice, needs `STT_MODEL=parakeet` CPU fallback
-   or hosted STT because FP8 + Breeze already peaked at 44.3 GiB), 22 GB+ W4A16 (19.1 GB, hosted speech or CPU Parakeet +
-   hosted TTS). Smaller, or not an Apple Silicon Mac and no NVIDIA GPU: it stops and says how to use a hosted model and
-   hosted speech instead.
+3. Picks the model build and local voice backend: Mac 96 GB+ 6-bit MLX (24.9 GB) + Drama 3 4-bit (23.8 GB), Mac 64 GB
+   6-bit MLX + Breeze TTS 2 4-bit (3.0 GB), Mac 48 GB 4-bit MLX (17.3 GB) + Breeze TTS 2 4-bit; NVIDIA 141 GB (H200) or
+   2x 80 GB (`TP=1`) merged weights (62.5 GB, FP8 at load) + Drama 3 (`fishaudio/drama-3`, 41.5 GB; single H200 auto-sets
+   `GPU_MEM=0.42` and `DRAMA3_MEM_FRACTION=0.40`), NVIDIA 80 GB merged FP8 + Breeze TTS 2 (7.7 GB), NVIDIA 48 GB merged
+   FP8 (`MAX_LEN=2000`, with `STT_MODEL=parakeet` CPU fallback or hosted STT when using Breeze), NVIDIA 24 GB W4A16
+   (19.1 GB, hosted speech or CPU Parakeet + hosted TTS). Explicit `TTS_MODEL=drama3` on undersized hardware fails fast
+   before downloading; `TTS_MODEL=breeze` pins Breeze TTS 2 on any hardware.
 4. Checks free disk against the downloads it lists (speech: Qwen3-ASR 0.6B 1.01 GB on Mac / 1.88 GB on NVIDIA, or
-   optional Parakeet CPU fallback 0.67 GB; voice: Breeze TTS 2 3.0 GB on a Mac, 7.7 GB on NVIDIA; `aiden` 2.5 GB) before
-   any of them starts.
+   optional Parakeet CPU fallback 0.67 GB; voice: Breeze TTS 2 3.0 GB on Mac / 7.7 GB on NVIDIA, Fish Audio Drama 3
+   23.8 GB on Mac / 41.5 GB on NVIDIA, or `aiden` 2.5 GB) before any of them starts.
 5. Installs `livekit-server` if missing (Mac: `brew install livekit`; Linux: LiveKit's script into `~/.local/bin`).
-6. Starts the model server, the speech server (port 8301), `livekit-server --dev` (7880), the agent and the page (8080).
-   First start: minutes for the downloads; later starts skip them.
+6. Starts the model server, internal Drama 3 server on port `8302` (`serve/drama3.sh`, NVIDIA Drama 3 only unless
+   `DRAMA3_URL` is already set), the speech server (port 8301), `livekit-server --dev` (7880), the agent and the page
+   (8080). First start: minutes for the downloads; later starts skip them.
 
 ## How to tell it worked
 
@@ -73,10 +79,12 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 - Speech to text: `STT_MODEL=1.7b` (Qwen3-ASR 1.7B) or `STT_MODEL=parakeet` (CPU-only ONNX fallback); `STT_LANGUAGE`
   (blank/`auto` for auto-detection, or ISO code like `en`, `es`, `fr`, `de`, `zh`, `ja`, `ar`, `tr`, `ru`); or hosted
   `STT_PROVIDER=deepgram` + `DEEPGRAM_API_KEY`, `openai` + `OPENAI_API_KEY`, or `openai-compatible` + `STT_BASE_URL`.
-- Voice: `TTS_VOICE=aiden` (or ryan, serena, ...: local, Apache-2.0); `TTS_PROVIDER=cartesia`, `elevenlabs`, `openai`
-  with the key; or `openai-compatible` + `TTS_BASE_URL`. A clip `<name>.wav` + `<name>.txt` in `serve/voices/` is a voice;
-  use only a voice the user has the right to use. The page's *Make a voice* saves one (record, upload, or describe;
-  the user ticks the consent box themselves, never an agent for them); no restart needed.
+- Voice: `TTS_MODEL=drama3` (Fish Audio Drama 3: Built with Fish Audio, `FACL v1.0`; `drama3-8bit`/`drama3-bf16` on Mac,
+  `drama3-int4` on NVIDIA) or `TTS_MODEL=breeze` (pins Breeze TTS 2); `TTS_VOICE=aiden` (or ryan, serena, ...: local,
+  Apache-2.0); `TTS_PROVIDER=cartesia`, `elevenlabs`, `openai` with the key; or `openai-compatible` + `TTS_BASE_URL`. A
+  clip `<name>.wav` + `<name>.txt` in `serve/voices/` is a voice; use only a voice the user has the right to use. The
+  page's *Make a voice* saves one (record or upload on Breeze and Drama 3; describe on Breeze only — hidden and returns
+  400 on Drama 3; the user ticks the consent box themselves, never an agent for them); no restart needed.
 - Room server: LiveKit Cloud via `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`.
 
 Tests: `uv run pytest -q` (no network, no models). More detail: `README.md`.

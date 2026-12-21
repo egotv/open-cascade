@@ -74,6 +74,23 @@ _SPECIAL_TAG = re.compile(
     re.I,
 )
 _ASYM_CLOSE_TAGS = ("<channel|>", "<turn|>", "<call|>", "<response|>", "<tool_call|>", "<tool_response|>")
+_URL_PREFIX = ("http://", "https://")
+DRAMA3_STAGE_TAGS = {
+    "laughs": "[laughs]",
+    "laugh": "[laughs]",
+    "laughter": "[laughs]",
+    "sighs": "[sighs]",
+    "sigh": "[sighs]",
+    "chuckles": "[chuckles]",
+    "chuckle": "[chuckles]",
+    "whispering": "[whispering]",
+    "whispers": "[whispering]",
+    "whisper": "[whispering]",
+    "gasp": "[gasp]",
+    "gasps": "[gasp]",
+    "giggles": "[giggles]",
+    "giggle": "[giggles]",
+}
 
 
 def _draw(seed, weights):
@@ -148,11 +165,13 @@ def system_prompt(caller_prompt, cfg):
 
 
 class TtsSanitizer:
-    """Streaming pre-TTS cleaner: strips leaked thinking blocks, markdown and spoken stage directions while keeping
-    Cartesia's [laughter] only when keep_laughter=True. Feed chunks with feed(s) and finish with flush()."""
+    """Streaming pre-TTS cleaner: strips leaked thinking blocks, markdown, URLs and spoken stage directions while
+    keeping Cartesia's [laughter] when keep_laughter=True, or allowlisted Fish Audio Drama 3 vocal cues when
+    keep_stage_tags=True. Feed chunks with feed(s) and finish with flush()."""
 
-    def __init__(self, *, keep_laughter=False):
+    def __init__(self, *, keep_laughter=False, keep_stage_tags=False):
         self.keep_laughter = keep_laughter
+        self.keep_stage_tags = keep_stage_tags
         self._buf = ""
         self._think_end = None
         self._line_start = True
@@ -209,6 +228,13 @@ class TtsSanitizer:
             ch = self._buf[0]
             if ch == "<":
                 low = self._buf.lower()
+                if low.startswith(("<http://", "<https://")):
+                    close = self._buf.find(">", 8, 512)
+                    if close != -1 and "\n" not in self._buf[:close]:
+                        self._buf = self._buf[close + 1:]
+                        continue
+                    if not flushing and len(self._buf) < 512 and "\n" not in self._buf:
+                        break
                 matched = False
                 for opener, closers in _THINK_OPEN:
                     if low.startswith(opener):
@@ -233,6 +259,7 @@ class TtsSanitizer:
                 if not flushing and len(self._buf) < 42 and (
                     any(opener.startswith(low) for opener, _ in _THINK_OPEN)
                     or any(tag.startswith(low) for tag in _ASYM_CLOSE_TAGS)
+                    or any(p.startswith(low) for p in ("<http://", "<https://"))
                     or "</think>".startswith(low)
                     or (low.startswith("<|") and ">" not in low)
                     or (low.startswith("<|turn>") and len(low) < 16 and "\n" not in low)
@@ -279,9 +306,36 @@ class TtsSanitizer:
                         self._buf = self._buf[close + 1:]
                         continue
                 tag = self._buf[1:end].strip()
-                if self.keep_laughter and tag.lower() == "laughter":
+                if self.keep_stage_tags:
+                    mapped = DRAMA3_STAGE_TAGS.get(tag.lower())
+                    if mapped:
+                        self._emit(mapped, out)
+                elif self.keep_laughter and tag.lower() == "laughter":
                     self._emit("[laughter]", out)
                 self._buf = self._buf[end + 1:]
+                continue
+
+            if ch in ("h", "H") and (not self._prev or self._sep or self._prev in "([{\"':;,-/"):
+                low = self._buf.lower()
+                if low.startswith(_URL_PREFIX):
+                    ws = re.search(r"\s", self._buf)
+                    if ws is None:
+                        if not flushing:
+                            break
+                        url_end = len(self._buf)
+                    else:
+                        url_end = ws.start()
+                    raw_url = self._buf[:url_end]
+                    trail = ""
+                    while raw_url and raw_url[-1] in ".,!?;:)]}":
+                        trail = raw_url[-1] + trail
+                        raw_url = raw_url[:-1]
+                    self._buf = trail + self._buf[url_end:]
+                    continue
+                if not flushing and len(low) < 8 and any(p.startswith(low) for p in _URL_PREFIX):
+                    break
+                self._emit(ch, out)
+                self._buf = self._buf[1:]
                 continue
 
             if ch == "*":
@@ -318,14 +372,18 @@ class TtsSanitizer:
                 self._buf = self._buf[1:]
                 continue
 
-            m = re.search(r"[<`\[*_~\n]", self._buf)
+            m = re.search(r"[<`\[*_~\nhH]", self._buf)
             if not m:
                 self._emit(self._buf, out)
                 self._buf = ""
-            elif m.start() == 0:  # '\n'
-                self._emit("\n", out)
-                self._buf = self._buf[1:]
-                self._line_start = True
+            elif m.start() == 0:  # '\n' or 'h'/'H' not starting a URL
+                if self._buf[0] == "\n":
+                    self._emit("\n", out)
+                    self._buf = self._buf[1:]
+                    self._line_start = True
+                else:
+                    self._emit(self._buf[0], out)
+                    self._buf = self._buf[1:]
             else:
                 self._emit(self._buf[:m.start()], out)
                 self._buf = self._buf[m.start():]
@@ -343,9 +401,9 @@ class TtsSanitizer:
         return out
 
 
-def sanitize_tts(text, *, keep_laughter=False):
+def sanitize_tts(text, *, keep_laughter=False, keep_stage_tags=False):
     """Clean one complete string for TTS using the exact same rules as streaming TtsSanitizer."""
-    cleaner = TtsSanitizer(keep_laughter=keep_laughter)
+    cleaner = TtsSanitizer(keep_laughter=keep_laughter, keep_stage_tags=keep_stage_tags)
     return cleaner.feed(text or "") + cleaner.flush()
 
 
@@ -386,12 +444,13 @@ DEFAULTS = {
     "MODEL_EXTRA_BODY": '{"chat_template_kwargs": {"enable_thinking": false}}',
     "STT_PROVIDER": "local", "STT_MODEL": "", "STT_LANGUAGE": "", "STT_BASE_URL": "", "STT_API_KEY": "",
     "TTS_PROVIDER": "local", "TTS_MODEL": "", "TTS_VOICE": "", "TTS_BASE_URL": "", "TTS_API_KEY": "",
-    "TTS_FORM": "json", "TTS_SAMPLE_RATE": "24000",
+    "TTS_FORM": "json", "TTS_SAMPLE_RATE": "24000", "TTS_STAGE_TAGS": "",
     "PROMPT_FILE": "", "SPEECH_SECTION": "0", "SIZE_NOTE": "1", "HELLO_NOTE": "1", "GOODBYE_NOTE": "1",
     "SILENCE_NUDGE_S": "8",
 }
 CHOICES = {"STT_PROVIDER": ("local", "deepgram", "openai", "openai-compatible"),
-           "TTS_PROVIDER": ("local", "cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form")}
+           "TTS_PROVIDER": ("local", "cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form"),
+           "TTS_STAGE_TAGS": ("", "0", "1")}
 # serve/speech.py, which ./up.sh starts for STT_PROVIDER=local or TTS_PROVIDER=local (a blank *_BASE_URL means these)
 LOCAL_URL = {"STT": "http://127.0.0.1:8301/v1", "TTS": "http://127.0.0.1:8301"}
 KEYS = {"deepgram": "DEEPGRAM_API_KEY", "openai": "OPENAI_API_KEY", "cartesia": "CARTESIA_API_KEY",
@@ -444,8 +503,9 @@ def platform(system, machine, nvidia):
 BUILDS = {"mlx-4bit": ("ego-ai/Gemma-4-31B-Persona-Voice-mlx-4bit", 17.3), "mlx-6bit": ("ego-ai/Gemma-4-31B-Persona-Voice-mlx-6bit", 24.9),
           "merged": ("ego-ai/Gemma-4-31B-Persona-Voice", 62.5), "W4A16": ("ego-ai/Gemma-4-31B-Persona-Voice-W4A16", 19.1)}
 # download sizes of the local speech models in GB (serve/speech.sh): Qwen3-ASR 0.6B (Mac 8-bit MLX / NVIDIA bf16),
-# optional Parakeet CPU fallback; Breeze TTS 2 on a Mac (4-bit), on NVIDIA (bf16); a Qwen3-TTS preset voice
-SPEECH_GB = {"stt": 1.01, "stt-cuda": 1.88, "parakeet": 0.67, "mlx": 3.0, "cuda": 7.7, "preset": 2.5}
+# optional Parakeet CPU fallback; Breeze TTS 2 on a Mac (4-bit), on NVIDIA (bf16); Fish Audio Drama 3 on a Mac (4-bit)
+# and on NVIDIA (FP8/BF16 or int4); a Qwen3-TTS preset voice
+SPEECH_GB = {"stt": 1.01, "stt-cuda": 1.88, "parakeet": 0.67, "mlx": 3.0, "cuda": 7.7, "drama3-mlx": 23.8, "drama3-cuda": 41.5, "preset": 2.5}
 HOSTED_SPEECH = ("In .env set hosted speech: STT_PROVIDER=deepgram with DEEPGRAM_API_KEY, and TTS_PROVIDER=cartesia with "
                  "CARTESIA_API_KEY (or openai, elevenlabs; README, Choosing providers). Then ./up.sh again.")
 HOSTED = ("Run the model somewhere else and the rest here: in .env set MODEL_BASE_URL to any OpenAI-compatible /v1 endpoint "
@@ -506,10 +566,49 @@ STT_KNOWN_GB = {
     "Qwen/Qwen3-ASR-1.7B": 4.70,
     "istupakov/parakeet-tdt-0.6b-v3-onnx": 0.67,
 }
-VOICE_REPO = {("mlx", "breeze"): ("mlx-community/Breeze-TTS-2-mlx-4bit", 3.0), ("cuda", "breeze"): ("BreezeBlue/Breeze-TTS-2", 7.7),
-              ("mlx", "preset"): ("mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16", 2.5),
-              ("cuda", "preset"): ("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", 2.5)}
-ENVS_GB = {"mlx": 1, "cuda": 10}  # ponytail: rough size of the Python environments uv makes on first run (vLLM, PyTorch), not measured
+VOICE_REPO = {
+    ("mlx", "breeze"): ("mlx-community/Breeze-TTS-2-mlx-4bit", 3.0),
+    ("cuda", "breeze"): ("BreezeBlue/Breeze-TTS-2", 7.7),
+    ("mlx", "drama3"): ("mlx-community/fish-audio-drama-3-4bit", 23.8),
+    ("cuda", "drama3"): ("fishaudio/drama-3", 41.5),
+    ("mlx", "preset"): ("mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16", 2.5),
+    ("cuda", "preset"): ("Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", 2.5),
+}
+TTS_ALIASES = {
+    "mlx": {
+        "breeze": "mlx-community/Breeze-TTS-2-mlx-4bit",
+        "breeze-tts-2": "mlx-community/Breeze-TTS-2-mlx-4bit",
+        "drama3": "mlx-community/fish-audio-drama-3-4bit",
+        "drama-3": "mlx-community/fish-audio-drama-3-4bit",
+        "fish-audio-drama-3": "mlx-community/fish-audio-drama-3-4bit",
+        "drama3-4bit": "mlx-community/fish-audio-drama-3-4bit",
+        "drama3-8bit": "mlx-community/fish-audio-drama-3-8bit",
+        "drama3-bf16": "mlx-community/fish-audio-drama-3-bf16",
+    },
+    "cuda": {
+        "breeze": "BreezeBlue/Breeze-TTS-2",
+        "breeze-tts-2": "BreezeBlue/Breeze-TTS-2",
+        "drama3": "fishaudio/drama-3",
+        "drama-3": "fishaudio/drama-3",
+        "fish-audio-drama-3": "fishaudio/drama-3",
+        "drama3-int4": "fishaudio/drama-3-int4",
+    },
+}
+TTS_KNOWN_GB = {
+    "mlx-community/Breeze-TTS-2-mlx-4bit": 3.0,
+    "mlx-community/Breeze-TTS-2-mlx-8bit": 4.9,
+    "mlx-community/Breeze-TTS-2-mlx": 7.7,
+    "BreezeBlue/Breeze-TTS-2": 7.7,
+    "mlx-community/fish-audio-drama-3-4bit": 23.8,
+    "mlx-community/fish-audio-drama-3-8bit": 42.2,
+    "mlx-community/fish-audio-drama-3-bf16": 72.4,
+    "fishaudio/drama-3": 41.5,
+    "fishaudio/drama-3-int4": 24.0,
+    "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16": 2.5,
+    "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice": 2.5,
+}
+ENVS_GB = {"mlx": 1, "cuda": 10}  # rough size of the Python environments uv makes on first run (vLLM, PyTorch), not measured
+DRAMA3_CUDA_ENV_GB = 6  # extra sglang-omni + sglang venv footprint on NVIDIA when Drama 3 is selected
 LOCAL_MODEL_URLS = ("", "http://127.0.0.1:8000/v1", "http://127.0.0.1:8201/v1")
 
 
@@ -520,6 +619,124 @@ def is_parakeet_stt(model):
 
 def is_breeze_model(model):
     return "breeze" in (model or "").strip().lower()
+
+
+def is_drama3_model(model):
+    low = (model or "").strip().lower()
+    return low in ("drama3", "drama-3", "fish-audio-drama-3", "drama3-4bit", "drama3-8bit", "drama3-bf16", "drama3-int4") \
+        or "drama-3" in low or "drama3" in low
+
+
+def _effective_gpu_count(env, gpu_count):
+    """Respect CUDA_VISIBLE_DEVICES when computing visible NVIDIA GPU count."""
+    if gpu_count <= 0:
+        return 0
+    cvd = env.get("CUDA_VISIBLE_DEVICES")
+    if cvd is None:
+        return gpu_count
+    raw = cvd.strip()
+    if not raw or raw in ("-1", "none", "NoDevFiles"):
+        return 0
+    vis = [x.strip() for x in raw.split(",") if x.strip()]
+    return min(gpu_count, len(vis))
+
+
+def _parse_tp(env):
+    raw = (env.get("TP") or "").strip()
+    if not raw:
+        return 1
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return 1
+
+
+def auto_drama3(engine, mem_gb, gpu_gb, gpu_count=1, tp=1):
+    """True when hardware has verified headroom to default clip voices to Fish Audio Drama 3 instead of Breeze TTS 2."""
+    if engine == "mlx":
+        return mem_gb >= 96
+    if engine == "cuda":
+        if gpu_gb >= 135:
+            return True
+        return gpu_count >= 2 and tp < gpu_count and gpu_gb >= 70
+    return False
+
+
+def resolve_tts(engine, model="", voice="mika", mem_gb=0, gpu_gb=0, gpu_count=1, voices_dir=None, tp=1):
+    """Resolve local TTS backend and weights -> (kind: 'breeze'|'drama3'|'preset', repo_or_path, size_gb_or_None)."""
+    vdir = Path(voices_dir) if voices_dir is not None else (KIT.parent / "serve" / "voices")
+    voice_l = (voice or "mika").strip().lower() or "mika"
+    is_clip = (vdir / f"{voice_l}.wav").exists()
+    raw = (model or "").strip()
+    low = raw.lower()
+    if not is_clip:
+        if is_breeze_model(raw):
+            raise ValueError(f"TTS_MODEL={raw} is Breeze TTS 2, which requires a clip voice (such as mika), not preset voice {voice_l!r}.")
+        if is_drama3_model(raw):
+            raise ValueError(f"TTS_MODEL={raw} is Fish Audio Drama 3, which requires a clip voice (such as mika), not preset voice {voice_l!r}.")
+        repo = raw or VOICE_REPO[(engine, "preset")][0]
+        return "preset", repo, None if os.path.isdir(repo) else TTS_KNOWN_GB.get(repo)
+    if raw:
+        if is_drama3_model(raw):
+            if engine == "cuda" and (
+                low in ("drama3-4bit", "drama3-8bit", "drama3-bf16")
+                or low.startswith("mlx-community/")
+                or ("fish-audio-drama-3" in low and any(q in low for q in ("4bit", "8bit", "bf16", "mlx")))
+            ):
+                raise ValueError(f"TTS_MODEL={raw} is an MLX build; on NVIDIA use drama3 or drama3-int4.")
+            if engine == "mlx" and (low == "drama3-int4" or low.startswith("fishaudio/") or "int4" in low):
+                raise ValueError(f"TTS_MODEL={raw} is an NVIDIA build; on Apple Silicon use drama3, drama3-8bit, or drama3-bf16.")
+            repo = TTS_ALIASES.get(engine, {}).get(low, raw)
+            return "drama3", repo, None if os.path.isdir(repo) else TTS_KNOWN_GB.get(repo)
+        if is_breeze_model(raw):
+            repo = TTS_ALIASES.get(engine, {}).get(low, raw)
+            return "breeze", repo, None if os.path.isdir(repo) else TTS_KNOWN_GB.get(repo)
+        return "breeze", raw, None if os.path.isdir(raw) else TTS_KNOWN_GB.get(raw)
+    if auto_drama3(engine, mem_gb, gpu_gb, gpu_count, tp=tp):
+        repo, gb = VOICE_REPO[(engine, "drama3")]
+        return "drama3", repo, gb
+    repo, gb = VOICE_REPO[(engine, "breeze")]
+    return "breeze", repo, gb
+
+
+def _check_drama3_hw(repo, engine, mem_gb, gpu_gb, gpu_count, local_model, tp=1):
+    """Return a stop reason if hardware cannot hold Fish Audio Drama 3 alongside the selected model, else None."""
+    low = (repo or "").lower()
+    mem, gpu = f"{mem_gb:.0f} GB of memory", f"GPU with {gpu_gb:.0f} GB"
+    fallback = "Set TTS_MODEL=breeze for Breeze TTS 2, TTS_VOICE=aiden for Apache-2.0 Qwen3-TTS, or use hosted speech."
+    if engine == "mlx":
+        if "bf16" in low:
+            need = 192 if local_model else 128
+            label = "Drama 3 bf16 (~72 GB weights)"
+        elif "8bit" in low:
+            need = 128 if local_model else 96
+            label = "Drama 3 8-bit (~42 GB weights)"
+        else:
+            need = 96 if local_model else 48
+            label = "Drama 3 4-bit (~24 GB weights)"
+        if mem_gb < need:
+            beside = " beside the local call model" if local_model else ""
+            return f"{mem}: too little for {label}{beside} (needs at least {need} GB unified memory). {fallback}"
+        return None
+    if engine == "cuda":
+        is_int4 = "int4" in low
+        dedicated_gpu = gpu_count >= 2 and tp < gpu_count
+        if local_model:
+            if is_int4:
+                fits = gpu_gb >= 135 or (dedicated_gpu and gpu_gb >= 44)
+                if not fits:
+                    return (f"{gpu} ({gpu_count} visible GPU, TP={tp}): too little for Drama 3 int4 (~24 GB weights) "
+                            f"beside the local call model (needs a 141 GB H200 or a spare >= 48 GB GPU). {fallback}")
+            else:
+                fits = gpu_gb >= 135 or (dedicated_gpu and gpu_gb >= 70)
+                if not fits:
+                    return (f"{gpu} ({gpu_count} visible GPU, TP={tp}): too little for Drama 3 (~41.5 GB weights) "
+                            f"beside the local call model (needs a 141 GB H200 or a spare >= 80 GB GPU). {fallback}")
+        else:
+            need = 44 if is_int4 else 70
+            if gpu_gb < need:
+                return f"{gpu}: too little for {'Drama 3 int4' if is_int4 else 'Drama 3'} (needs at least {need} GB VRAM). {fallback}"
+    return None
 
 
 KNOWN_BUILD_BY_REPO = {repo: key for key, (repo, _) in BUILDS.items()}
@@ -570,10 +787,11 @@ def stt_repo(engine, model=""):
     return (raw, STT_KNOWN_GB.get(raw))
 
 
-def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
+def plan(env, engine, mem_gb, gpu_gb, free_gb, cached, gpu_count=1):
     """What ./up.sh runs on this computer -> (weights, lines to print, settings to export, why it stops or None).
     env: os.environ after .env; engine: platform(); mem_gb: memory; gpu_gb: the first GPU's memory (0: none); free_gb: free
-    disk where the downloads go; cached(repo): already in the Hugging Face cache. MODEL_WEIGHTS, when set, always wins."""
+    disk where the downloads go; cached(repo): already in the Hugging Face cache; gpu_count: NVIDIA GPU count.
+    MODEL_WEIGHTS, when set, always wins."""
     cfg = config(env)
     weights = (env.get("MODEL_WEIGHTS") or "").strip()
     local_model = (env.get("MODEL_BASE_URL") or "").strip() in LOCAL_MODEL_URLS
@@ -583,17 +801,29 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
     if (local_model or stt or tts) and not engine and not cpu_parakeet_only:
         return None, lines, {}, ("This computer is neither an Apple Silicon Mac nor has an NVIDIA GPU (nvidia-smi), so the "
                                  "model and the local speech cannot run here. " + HOSTED)
+    eff_gpus = _effective_gpu_count(env, gpu_count) if engine == "cuda" else 0
+    tp = _parse_tp(env) if engine == "cuda" else 1
+    tts_kind, tts_repo, tts_gb = None, None, None
+    if tts:
+        voice = (cfg["TTS_VOICE"] or "mika").lower()
+        try:
+            tts_kind, tts_repo, tts_gb = resolve_tts(engine, cfg["TTS_MODEL"], voice, mem_gb, gpu_gb, eff_gpus, tp=tp)
+        except ValueError as err:
+            return None, lines, {}, str(err)
+    drama3_on_spare_gpu = engine == "cuda" and tts_kind == "drama3" and eff_gpus >= 2 and tp < eff_gpus
+    # When Drama 3 runs on its own spare GPU (e.g. 2x48 GB or 2x80 GB), vLLM's GPU does not hold local TTS
+    tts_on_model_gpu = tts and not drama3_on_spare_gpu
     if local_model:
         gpu_stt = stt and not is_parakeet_stt(cfg["STT_MODEL"])
         if weights:
             known_key = KNOWN_BUILD_BY_REPO.get(weights)
             if known_key:
-                why = _check_known_build(known_key, engine, mem_gb, gpu_gb, stt or tts, gpu_stt=gpu_stt, local_tts=tts)
+                why = _check_known_build(known_key, engine, mem_gb, gpu_gb, stt or tts_on_model_gpu, gpu_stt=gpu_stt, local_tts=tts_on_model_gpu)
                 if why:
                     return None, lines, {}, why
             lines.append(f"model: {weights} (MODEL_WEIGHTS)")
         else:
-            key, why, exports = pick_weights(engine, mem_gb, gpu_gb, stt or tts, gpu_stt=gpu_stt, local_tts=tts)
+            key, why, exports = pick_weights(engine, mem_gb, gpu_gb, stt or tts_on_model_gpu, gpu_stt=gpu_stt, local_tts=tts_on_model_gpu)
             if not key:
                 return None, lines, {}, why
             weights = BUILDS[key][0]
@@ -606,17 +836,29 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached):
         if repo:
             get.append(repo)
     if tts:
-        voice = (cfg["TTS_VOICE"] or "mika").lower()
-        kind = "breeze" if (KIT.parent / "serve" / "voices" / f"{voice}.wav").exists() else "preset"
-        if kind == "preset" and is_breeze_model(cfg["TTS_MODEL"]):
-            return None, lines, {}, (f"TTS_MODEL={cfg['TTS_MODEL']} is Breeze TTS 2, which requires a clip voice "
-                                     f"(such as mika), not preset voice {voice!r}.")
-        get.append((cfg["TTS_MODEL"], None) if cfg["TTS_MODEL"] else VOICE_REPO[engine, kind])
+        if tts_kind == "drama3":
+            why = _check_drama3_hw(tts_repo, engine, mem_gb, gpu_gb, eff_gpus, local_model, tp=tp)
+            if why:
+                return None, lines, {}, why
+            if not cfg["TTS_MODEL"]:
+                exports.setdefault("TTS_MODEL", tts_repo)
+                lines.append(f"voice: {tts_repo} (Fish Audio Drama 3, auto-selected for this hardware; TTS_MODEL=breeze pins Breeze TTS 2).")
+            else:
+                lines.append(f"voice: {tts_repo} (Fish Audio Drama 3)")
+            # Co-locating vLLM + Drama 3 on a single H200 (141 GB) requires sharing GPU VRAM cleanly
+            if engine == "cuda" and local_model and not drama3_on_spare_gpu:
+                if not (env.get("GPU_MEM") or "").strip():
+                    exports["GPU_MEM"] = "0.42"
+                if not (env.get("DRAMA3_MEM_FRACTION") or "").strip():
+                    exports["DRAMA3_MEM_FRACTION"] = "0.28" if "int4" in tts_repo.lower() else "0.40"
+        if not os.path.isdir(tts_repo):
+            get.append((tts_repo, tts_gb))
     get = [(repo, gb) for repo, gb in get if not cached(repo)]
     if get:
-        need = sum(gb or 0 for _, gb in get) + ENVS_GB.get(engine, 0)
+        env_gb = ENVS_GB.get(engine, 0) + (DRAMA3_CUDA_ENV_GB if engine == "cuda" and tts_kind == "drama3" else 0)
+        need = sum(gb or 0 for _, gb in get) + env_gb
         lines.append("first start downloads: " + ", ".join(f"{r} ({gb} GB)" if gb else f"{r} (size not known here)" for r, gb in get)
-                     + f", plus about {ENVS_GB.get(engine, 0)} GB of Python packages: about {need:.0f} GB. Free on disk: {free_gb:.0f} GB.")
+                     + f", plus about {env_gb} GB of Python packages: about {need:.0f} GB. Free on disk: {free_gb:.0f} GB.")
         if need > free_gb:
             return None, lines, {}, (f"Not enough disk: about {need:.0f} GB to download, {free_gb:.0f} GB free. Free some "
                                      "space and run ./up.sh again, or download less: " + HOSTED)

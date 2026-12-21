@@ -61,6 +61,36 @@ services:
       TTS_PROVIDER: ${TTS_PROVIDER:-local}
       TTS_MODEL: ${TTS_MODEL:-}
       TTS_VOICE: ${TTS_VOICE:-}
+      DRAMA3_URL: ${DRAMA3_URL:-http://drama3:8302}
+      DRAMA3_WAIT_HEALTH_S: ${DRAMA3_WAIT_HEALTH_S:-900}
+    volumes: ["cache:/root/.cache", "./serve/voices:/app/serve/voices"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+  # optional Fish Audio Drama 3 backend (sglang-omni on port 8302): runs only when TTS_PROVIDER=local and TTS_MODEL selects Drama 3
+  drama3:
+    profiles: [nvidia]
+    image: open-cascade
+    command:
+      - sh
+      - -c
+      - >-
+        tts_p=$$(printf '%s' "$$TTS_PROVIDER" | tr -d '[:space:]');
+        tts_m=$$(printf '%s' "$$TTS_MODEL" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]');
+        case "$$tts_m" in
+          drama3|drama-3|fish-audio-drama-3|drama3-int4|*drama-3*|*drama3*) ;;
+          *) echo "Drama 3 not selected (TTS_MODEL=$$TTS_MODEL); drama3 service not needed"; exit 0 ;;
+        esac;
+        [ "$${tts_p:-local}" = local ] || { echo "TTS_PROVIDER is not local; drama3 service not needed"; exit 0; };
+        exec sh serve/drama3.sh "$$TTS_MODEL" 8302
+    environment:
+      HOST: 0.0.0.0
+      TTS_PROVIDER: ${TTS_PROVIDER:-local}
+      TTS_MODEL: ${TTS_MODEL:-}
+      DRAMA3_MEM_FRACTION: ${DRAMA3_MEM_FRACTION:-}
+      DRAMA3_EXTRA_ARGS: ${DRAMA3_EXTRA_ARGS:-}
+    ipc: host
     volumes: ["cache:/root/.cache", "./serve/voices:/app/serve/voices"]
     deploy:
       resources:

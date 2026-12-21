@@ -2,10 +2,10 @@ import logging
 import re
 import pytest
 from types import SimpleNamespace
-from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, ENGLISH_STT_NOTE, GIVE_UP, GOODBYE, HELLO, LOCAL_URL, MAX_PROMPT,
-                         DEFAULT_PROMPT, NEXT_WORD, SAFETY_FLOOR, SPOKEN, TtsSanitizer, config, is_parakeet_stt, nudge,
-                         pick_weights, plan, platform, sanitize_prompt, sanitize_tts, size_note, stt_repo, system_prompt,
-                         turn_note)
+from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, DRAMA3_STAGE_TAGS, ENGLISH_STT_NOTE, GIVE_UP, GOODBYE, HELLO, LOCAL_URL,
+                         MAX_PROMPT, DEFAULT_PROMPT, NEXT_WORD, SAFETY_FLOOR, SPOKEN, TtsSanitizer, VOICE_REPO, auto_drama3,
+                         config, is_breeze_model, is_drama3_model, is_parakeet_stt, nudge, pick_weights, plan, platform,
+                         resolve_tts, sanitize_prompt, sanitize_tts, size_note, stt_repo, system_prompt, turn_note)
 
 KEYS = {"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia", "DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
 CFG = config(KEYS)
@@ -392,3 +392,127 @@ def test_speech_md_uses_v4_wording():
     assert "word or two" not in text
     assert "Ellipses for a breath." not in text
     assert "Match the moment: a quick reaction can be a few words" in text
+
+
+def test_drama3_detection_aliases_and_auto_default(tmp_path):
+    assert is_drama3_model("drama3") and is_drama3_model("drama-3") and is_drama3_model("fish-audio-drama-3")
+    assert is_drama3_model("drama3-8bit") and is_drama3_model("drama3-bf16") and is_drama3_model("drama3-int4")
+    assert is_drama3_model("mlx-community/fish-audio-drama-3-4bit") and is_drama3_model("fishaudio/drama-3")
+    assert not is_drama3_model("") and not is_drama3_model("breeze") and not is_drama3_model("Qwen/Qwen3-TTS")
+    assert is_breeze_model("breeze") and is_breeze_model("BreezeBlue/Breeze-TTS-2")
+
+    # Auto-default thresholds: Breeze on 48/64 GB Mac & 48/80 GB single GPU; Drama 3 on >=96 GB Mac, >=135 GB GPU, or 2x80 GB
+    assert not auto_drama3("mlx", 48, 0) and not auto_drama3("mlx", 64, 0) and auto_drama3("mlx", 96, 0) and auto_drama3("mlx", 256, 0)
+    assert not auto_drama3("cuda", 0, 48, 1) and not auto_drama3("cuda", 0, 80, 1)
+    assert auto_drama3("cuda", 0, 140, 1) and auto_drama3("cuda", 0, 80, 2) and not auto_drama3("cuda", 0, 48, 2)
+
+    # Alias resolution
+    assert resolve_tts("mlx", "drama3", "mika")[0:2] == ("drama3", "mlx-community/fish-audio-drama-3-4bit")
+    assert resolve_tts("mlx", "drama-3", "mika")[0:2] == ("drama3", "mlx-community/fish-audio-drama-3-4bit")
+    assert resolve_tts("mlx", "fish-audio-drama-3", "mika")[0:2] == ("drama3", "mlx-community/fish-audio-drama-3-4bit")
+    assert resolve_tts("mlx", "drama3-8bit", "mika")[0:2] == ("drama3", "mlx-community/fish-audio-drama-3-8bit")
+    assert resolve_tts("mlx", "drama3-bf16", "mika")[0:2] == ("drama3", "mlx-community/fish-audio-drama-3-bf16")
+    assert resolve_tts("cuda", "drama3", "mika")[0:2] == ("drama3", VOICE_REPO[("cuda", "drama3")][0])
+    assert resolve_tts("cuda", "drama3-int4", "mika")[0:2] == ("drama3", "fishaudio/drama-3-int4")
+    assert resolve_tts("mlx", "breeze", "mika", mem_gb=256)[0:2] == ("breeze", "mlx-community/Breeze-TTS-2-mlx-4bit")
+    assert resolve_tts("cuda", "breeze", "mika", gpu_gb=141)[0:2] == ("breeze", "BreezeBlue/Breeze-TTS-2")
+    assert resolve_tts("mlx", "", "mika", mem_gb=96)[0:2] == ("drama3", "mlx-community/fish-audio-drama-3-4bit")
+    assert resolve_tts("mlx", "", "mika", mem_gb=64)[0:2] == ("breeze", "mlx-community/Breeze-TTS-2-mlx-4bit")
+    assert resolve_tts("mlx", "", "aiden", mem_gb=256)[0:2] == ("preset", "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16")
+
+    # Local folder with drama-3 in path name
+    local_dir = tmp_path / "fish-audio-drama-3-local"
+    local_dir.mkdir()
+    assert resolve_tts("mlx", str(local_dir), "mika") == ("drama3", str(local_dir), None)
+
+    # Cross-platform & preset conflicts fail fast (aliases and full HF repo IDs)
+    with pytest.raises(ValueError, match="MLX build"):
+        resolve_tts("cuda", "drama3-8bit", "mika")
+    with pytest.raises(ValueError, match="MLX build"):
+        resolve_tts("cuda", "mlx-community/fish-audio-drama-3-4bit", "mika")
+    with pytest.raises(ValueError, match="NVIDIA build"):
+        resolve_tts("mlx", "drama3-int4", "mika")
+    with pytest.raises(ValueError, match="NVIDIA build"):
+        resolve_tts("mlx", "fishaudio/drama-3", "mika")
+    with pytest.raises(ValueError, match="clip voice"):
+        resolve_tts("mlx", "drama3", "aiden")
+
+
+def test_drama3_plan_auto_default_and_hardware_guards():
+    # 48/64 GB Macs keep Breeze default and reject explicit drama3 alongside local LLM before downloading
+    for mem in (48, 64):
+        w, lines, exp, stop = plan({}, "mlx", mem, 0, 500, lambda r: False)
+        assert stop is None and "Breeze-TTS-2" in lines[-1] and "TTS_MODEL" not in exp
+        w_d, _, _, stop_d = plan({"TTS_MODEL": "drama3"}, "mlx", mem, 0, 500, lambda r: False)
+        assert w_d is None and stop_d is not None and "96 GB" in stop_d
+
+    # 48 GB Mac with hosted LLM can run Drama 3 4-bit (no local 31B LLM)
+    w_host, lines_host, _, stop_host = plan(
+        {"MODEL_BASE_URL": "https://api.example.com/v1", "TTS_MODEL": "drama3"}, "mlx", 48, 0, 500, lambda r: False
+    )
+    assert stop_host is None and "fish-audio-drama-3-4bit" in lines_host[-1]
+    assert plan({"MODEL_BASE_URL": "https://api.example.com/v1", "TTS_MODEL": "drama3"}, "mlx", 36, 0, 500, lambda r: False)[3] is not None
+
+    # 96+ GB Mac auto-selects Drama 3 4-bit and exports TTS_MODEL; explicit TTS_MODEL=breeze overrides
+    w96, lines96, exp96, stop96 = plan({}, "mlx", 96, 0, 500, lambda r: False)
+    assert stop96 is None and exp96["TTS_MODEL"] == "mlx-community/fish-audio-drama-3-4bit"
+    assert any("fish-audio-drama-3-4bit" in l for l in lines96)
+    _, lines_b, exp_b, stop_b = plan({"TTS_MODEL": "breeze"}, "mlx", 256, 0, 500, lambda r: False)
+    assert stop_b is None and "TTS_MODEL" not in exp_b and "Breeze-TTS-2" in lines_b[-1]
+
+    # Disk guard catches insufficient disk before downloading 23.8 GB Drama 3
+    assert "Not enough disk" in plan({}, "mlx", 96, 0, 20, lambda r: False)[3]
+
+    # NVIDIA: 80 GB single GPU keeps Breeze default & blocks explicit drama3 beside local LLM
+    _, lines80, exp80, stop80 = plan({}, "cuda", 0, 80, 500, lambda r: False, gpu_count=1)
+    assert stop80 is None and "TTS_MODEL" not in exp80 and "Breeze-TTS-2" in lines80[-1]
+    assert plan({"TTS_MODEL": "drama3"}, "cuda", 0, 80, 500, lambda r: False, gpu_count=1)[3] is not None
+
+    # NVIDIA: 141 GB H200 auto-selects Drama 3 AND exports tuned GPU_MEM + DRAMA3_MEM_FRACTION to prevent OOM
+    _, lines_h200, exp_h200, stop_h200 = plan({}, "cuda", 0, 141, 500, lambda r: False, gpu_count=1)
+    assert stop_h200 is None and exp_h200["TTS_MODEL"] == VOICE_REPO[("cuda", "drama3")][0]
+    assert exp_h200["GPU_MEM"] == "0.42" and exp_h200["DRAMA3_MEM_FRACTION"] == "0.40"
+    assert any("16 GB of Python packages" in l for l in lines_h200)
+
+    # NVIDIA: 2x80 GB (TP=1) auto-selects Drama 3 on spare GPU without needing GPU_MEM throttle; TP=2 or CUDA_VISIBLE_DEVICES=0 does NOT
+    _, _, exp_2x80, stop_2x80 = plan({}, "cuda", 0, 80, 500, lambda r: False, gpu_count=2)
+    assert stop_2x80 is None and exp_2x80["TTS_MODEL"] == VOICE_REPO[("cuda", "drama3")][0] and "GPU_MEM" not in exp_2x80
+    _, lines_tp2, exp_tp2, stop_tp2 = plan({"TP": "2"}, "cuda", 0, 80, 500, lambda r: False, gpu_count=2)
+    assert stop_tp2 is None and "TTS_MODEL" not in exp_tp2 and "Breeze-TTS-2" in lines_tp2[-1]
+    assert plan({"TP": "2", "TTS_MODEL": "drama3"}, "cuda", 0, 80, 500, lambda r: False, gpu_count=2)[3] is not None
+    _, lines_cvd, exp_cvd, stop_cvd = plan({"CUDA_VISIBLE_DEVICES": "0"}, "cuda", 0, 80, 500, lambda r: False, gpu_count=2)
+    assert stop_cvd is None and "TTS_MODEL" not in exp_cvd and "Breeze-TTS-2" in lines_cvd[-1]
+    assert plan({"CUDA_VISIBLE_DEVICES": "0", "TTS_MODEL": "drama3"}, "cuda", 0, 80, 500, lambda r: False, gpu_count=2)[3] is not None
+
+    # NVIDIA: 2x48 GB with TTS_MODEL=drama3-int4 runs vLLM + Qwen3-ASR on GPU 0 and Drama 3 int4 on GPU 1 (not blocked by 1-GPU A40 check)
+    w_2x48, _, exp_2x48, stop_2x48 = plan({"TTS_MODEL": "drama3-int4"}, "cuda", 0, 48, 500, lambda r: False, gpu_count=2)
+    assert stop_2x48 is None and w_2x48 == "ego-ai/Gemma-4-31B-Persona-Voice" and "GPU_MEM" not in exp_2x48
+
+    # Explicit drama3 with preset voice aiden fails fast
+    assert "clip voice" in plan({"TTS_MODEL": "drama3", "TTS_VOICE": "aiden"}, "mlx", 256, 0, 500, lambda r: False)[3]
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("Oh [laughs] that is hilarious! [sighs] Okay.", "Oh [laughs] that is hilarious! [sighs] Okay."),
+    ("Haha [laughter] wait [chuckles] really?", "Haha [laughs] wait [chuckles] really?"),
+    ("[whispering] Secret plan [gasp] [giggles]!", "[whispering] Secret plan [gasp] [giggles]!"),
+    ("[WHISPERS] shh [LAUGH] [scene cuts] [music plays] hey", "[whispering] shh [laughs] hey"),
+    ("<think>internal</think>[sighs] Check https://example.com/a/b now.", "[sighs] Check now."),
+    ("<|channel>thought\nplan<channel|>Visit http://foo.bar/baz. Okay!", "Visit. Okay!"),
+    ("See <https://example.com/autolink> and <http://foo.org> now!", "See and now!"),
+    ("See [docs](https://example.com) and https://example.org/x?a=1!", "See docs and!"),
+    ("Normal word: high and http without slashes.", "Normal word: high and http without slashes."),
+])
+def test_tts_sanitizer_drama3_stage_tags_and_urls(raw, want):
+    assert sanitize_tts(raw, keep_stage_tags=True) == want
+    cleaner = TtsSanitizer(keep_stage_tags=True)
+    streamed = "".join(cleaner.feed(ch) for ch in raw) + cleaner.flush()
+    assert streamed == want
+
+
+def test_tts_stage_tags_config_validation():
+    assert config({})["TTS_STAGE_TAGS"] == ""
+    assert config({"TTS_STAGE_TAGS": "1"})["TTS_STAGE_TAGS"] == "1"
+    assert config({"TTS_STAGE_TAGS": "0"})["TTS_STAGE_TAGS"] == "0"
+    with pytest.raises(ValueError, match="TTS_STAGE_TAGS"):
+        config({"TTS_STAGE_TAGS": "yes"})

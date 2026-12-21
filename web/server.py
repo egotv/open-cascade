@@ -3,12 +3,14 @@
   POST /token {"prompt", "voice"} -> {"url", "token"} for a new room. The prompt rides in the token as the caller's
                                metadata, the voice as its attribute "voice"; the agent joins every new room by itself
                                (automatic dispatch) and reads both. This server and the agent log only the prompt's length.
-  GET  /voices                 {"voices", "default", "maker"}: what the local voice speaks. Breeze TTS 2 (a clip voice
-                               such as mika): every saved clip in serve/voices/, and maker = true. A Qwen3-TTS preset:
-                               the presets. A hosted voice: none (the voice is set in .env).
+  GET  /voices                 {"voices", "default", "maker", "voice_design"}: what the local voice speaks. Clip-cloning
+                               backends (Breeze TTS 2 or Fish Audio Drama 3, with a clip voice such as mika): every saved
+                               clip in serve/voices/, maker = true, and voice_design = true for Breeze TTS 2 or false for
+                               Drama 3. A Qwen3-TTS preset: the presets (maker = false, voice_design = false). A hosted
+                               voice: none (the voice is set in .env).
   POST /voices                 make a voice (maker only): {"name", "consent": true} and either "words" + "wav" (base64
                                16-bit mono WAV, 3-30 s, of the person saying exactly those words) or "description" (Breeze
-                               makes a clip of DESIGN_LINE in that voice; needs the speech server). Saved as
+                               TTS 2 only; returns 400 when Fish Audio Drama 3 is active). Saved as
                                serve/voices/<name>.wav + <name>.txt, a voice exactly like mika.
   GET  /voices/<name>/sample   WAV of the voice saying SAMPLE_LINE (asks the speech server).
   DELETE /voices/<name>        removes a saved voice (never the default)."""
@@ -20,7 +22,7 @@ from dotenv import load_dotenv
 from livekit import api
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from kit.helpers import LOCAL_URL, MAX_PROMPT
+from kit.helpers import LOCAL_URL, MAX_PROMPT, is_drama3_model
 
 load_dotenv(Path(__file__).parent.parent / ".env")  # this repo's .env only: never one in a folder above it
 # The browser's address for the room server; inside docker LIVEKIT_URL names the container instead.
@@ -36,15 +38,18 @@ DESIGN_LINE = ("Oh, hey, it's good to hear from you. I was just making some tea,
 
 
 def voice_setup():
-    """-> (default voice, maker): maker = the local voice is Breeze TTS 2, which clones any clip and makes new ones"""
+    """-> (default voice, maker, voice_design): maker = local clip-cloning backend (Breeze TTS 2 or Fish Audio Drama 3);
+    voice_design = True for Breeze TTS 2 (supports describing a voice from text), False for Drama 3 and presets."""
     default = (os.environ.get("TTS_VOICE") or "").strip().lower() or "mika"
     local = (os.environ.get("TTS_PROVIDER") or "").strip() in ("", "local")
-    return default, local and (VOICES / f"{default}.wav").exists()
+    maker = local and (VOICES / f"{default}.wav").exists()
+    voice_design = maker and not is_drama3_model(os.environ.get("TTS_MODEL", ""))
+    return default, maker, voice_design
 
 
 def voices():
     """the voices a call can pick now"""
-    default, maker = voice_setup()
+    default, maker, _ = voice_setup()
     if (os.environ.get("TTS_PROVIDER") or "").strip() not in ("", "local"):
         return []
     if not maker:
@@ -97,8 +102,8 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path in ("/", "/index.html", "/ego.svg"):
             return super().do_GET()
         if self.path == "/voices":
-            default, maker = voice_setup()
-            return self.reply(200, {"voices": voices(), "default": default, "maker": maker})
+            default, maker, voice_design = voice_setup()
+            return self.reply(200, {"voices": voices(), "default": default, "maker": maker, "voice_design": voice_design})
         m = re.fullmatch(r"/voices/([^/]+)/sample", self.path)
         if m and m[1] in voices():
             try:
@@ -134,8 +139,9 @@ class Handler(SimpleHTTPRequestHandler):
         self.reply(200, {"url": PUBLIC_URL, "token": token})
 
     def make_voice(self):
-        if not voice_setup()[1]:
-            return self.send_error(400, "making a voice needs the local Breeze TTS 2 voice (TTS_VOICE blank or mika)")
+        _, maker, voice_design = voice_setup()
+        if not maker:
+            return self.send_error(400, "making a voice needs a local clip voice (Breeze TTS 2 or Fish Audio Drama 3; TTS_VOICE blank or mika)")
         body = self.body(MAX_CLIP)
         if body is None:
             return
@@ -148,6 +154,8 @@ class Handler(SimpleHTTPRequestHandler):
             if body.get("consent") is not True:
                 raise ValueError("tick that this is your own voice, or one you have the person's permission to use")
             if body.get("description"):
+                if not voice_design:
+                    raise ValueError("describing a voice from text needs Breeze TTS 2; record or upload a clip for Fish Audio Drama 3")
                 words = DESIGN_LINE
                 try:
                     clip = speech(DESIGN_LINE, instructions=str(body["description"]).strip()[:500])

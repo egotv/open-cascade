@@ -127,6 +127,7 @@
         <button id="del" title="Delete this voice" hidden>Del</button>
       </div>
       <p class="hint" id="voicehint" style="margin-top: 8px" hidden>Voice is set per call: hang up to switch.</p>
+      <p class="hint" id="fishattr" style="margin-top: 6px" hidden>Voice: Fish Audio Drama 3 — Built with Fish Audio.</p>
       <audio id="sample" controls hidden></audio>
     </div>
 
@@ -167,7 +168,7 @@
         </div>
         <label class="consent"><input id="consent" type="checkbox">
           <span>Use only your own voice, or a voice you have the person's permission to use.</span></label>
-        <p class="hint">A voice made here uses Breeze TTS 2: research and non-commercial use only, the audio it makes included.</p>
+        <p class="hint" id="makerlicence">A voice made here uses Breeze TTS 2: research and non-commercial use only, the audio it makes included.</p>
         <button id="save" class="go">Save voice</button>
         <p class="hint" id="makestatus" role="status"></p>
       </div>
@@ -231,9 +232,9 @@ function draw(t) {
 }
 requestAnimationFrame(draw);
 
-// ---- voices: what the voice server speaks; Breeze can make new ones ----
+// ---- voices: what the voice server speaks; clip-cloning backends can make new ones ----
 async function loadVoices(pick) {
-  const r = await fetch("/voices").then((r) => r.json()).catch(() => ({ voices: [], default: "", maker: false }));
+  const r = await fetch("/voices").then((r) => r.json()).catch(() => ({ voices: [], default: "", maker: false, voice_design: false }));
   voiceSel.innerHTML = "";
   if (!r.voices.length) voiceSel.add(new Option("set in .env", ""));
   for (const v of r.voices) voiceSel.add(new Option(v === r.default ? v + "  (default)" : v, v));
@@ -242,6 +243,21 @@ async function loadVoices(pick) {
   setCallControls(Boolean(room));
   $("hear").disabled = !hasVoices;
   $("makerbox").hidden = !r.maker;
+  const canDesign = Boolean(r.voice_design);
+  const fishAttr = $("fishattr");
+  if (fishAttr) fishAttr.hidden = !(r.maker && !canDesign);
+  const descBtn = document.querySelector('.tabs button[data-mode="describe"]');
+  if (descBtn) descBtn.hidden = !canDesign;
+  if (!canDesign && mode === "describe") {
+    const recBtn = document.querySelector('.tabs button[data-mode="record"]');
+    if (recBtn) recBtn.click();
+  }
+  const lic = $("makerlicence");
+  if (lic) {
+    lic.textContent = canDesign
+      ? "A voice made here uses Breeze TTS 2: research and non-commercial use only, the audio it makes included."
+      : "Built with Fish Audio (Drama 3, FACL v1.0): royalty-free commercial use under USD 500,000 annual revenue; prior consent required for any real voice.";
+  }
   voiceSel.dataset.fixed = r.default;
   voiceSel.onchange();
 }

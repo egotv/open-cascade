@@ -7,17 +7,18 @@
                                  `--stt-backend parakeet`, onnx-asr).
   POST /v1/audio/speech          OpenAI-style JSON {"input", "voice", "instructions"} -> raw 16-bit mono PCM at 24 kHz,
                                  streamed as made. Started with a voice that has a clip in voices/ (mika, the default):
-                                 Breeze TTS 2 is loaded and clones whichever clip each request names (<name>.wav + its
-                                 words in <name>.txt), so a clip saved later works with no restart; "instructions" instead
-                                 makes a voice from those words (Breeze's voice design, no clip). mlx-audio on an Apple
-                                 Silicon Mac, the maker's code (PyTorch) on NVIDIA. Research and non-commercial use only
-                                 (the weights' licence). Started with any other voice: Qwen3-TTS CustomVoice, which speaks
-                                 its presets (aiden, ryan, ...); mlx-audio or qwen-tts. One model is loaded.
+                                 Breeze TTS 2 (default) or Fish Audio Drama 3 (--tts drama3, FACL v1.0) clones whichever
+                                 clip each request names (<name>.wav + its words in <name>.txt), so a clip saved later
+                                 works with no restart. On Apple Silicon (mlx) Drama 3 runs via mlx-audio; on NVIDIA
+                                 (cuda) speech.py proxies to an internal sglang-omni server (DRAMA3_URL, default
+                                 127.0.0.1:8302) and resamples 44.1 kHz to 24 kHz with a stateful polyphase filter.
+                                 "instructions" makes a voice from a description on Breeze TTS 2 (rejected with 400 on
+                                 Drama 3). Started with any other voice: Qwen3-TTS CustomVoice (aiden, ryan, ...).
   GET  /health                   200 once the models are loaded.
 usage: python speech.py --engine mlx|cuda|cpu [--stt [WEIGHTS]] [--stt-backend qwen3-asr|parakeet]
-                        [--tts [WEIGHTS]] [--voice mika] [--port 8301]      (run by speech.sh)
+                        [--tts [WEIGHTS]] [--voice mika] [--drama3-url URL] [--port 8301]  (run by speech.sh)
        Only the halves asked for are loaded."""
-import argparse, asyncio, inspect, io, math, os, threading, wave
+import argparse, asyncio, inspect, io, json, math, os, threading, time, urllib.error, urllib.request, wave
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -57,9 +58,30 @@ TTS = {"mlx": "mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16", "cuda": "Qwe
 # Breeze TTS 2 (BreezeBlue Research and Non-Commercial License 1.1). Mac: the 4-bit MLX port; its word errors on 8 test
 # lines were no worse than bf16's (README, The local speech server)
 BREEZE = {"mlx": "mlx-community/Breeze-TTS-2-mlx-4bit", "cuda": "BreezeBlue/Breeze-TTS-2"}
+# Fish Audio Drama 3 (FACL v1.0). Mac: 4-bit MLX via mlx-audio; NVIDIA: sglang-omni proxy on DRAMA3_URL (44.1 kHz -> 24 kHz)
+DRAMA3 = {"mlx": "mlx-community/fish-audio-drama-3-4bit", "cuda": "fishaudio/drama-3"}
+DRAMA3_ALIASES = {
+    "mlx": {
+        "drama3": "mlx-community/fish-audio-drama-3-4bit",
+        "drama-3": "mlx-community/fish-audio-drama-3-4bit",
+        "fish-audio-drama-3": "mlx-community/fish-audio-drama-3-4bit",
+        "drama3-4bit": "mlx-community/fish-audio-drama-3-4bit",
+        "drama3-8bit": "mlx-community/fish-audio-drama-3-8bit",
+        "drama3-bf16": "mlx-community/fish-audio-drama-3-bf16",
+    },
+    "cuda": {
+        "drama3": "fishaudio/drama-3",
+        "drama-3": "fishaudio/drama-3",
+        "fish-audio-drama-3": "fishaudio/drama-3",
+        "drama3-int4": "fishaudio/drama-3-int4",
+    },
+}
+DRAMA3_RATE = 44100
+DRAMA3_URL = "http://127.0.0.1:8302"
+DRAMA3_TIMEOUT_S = 45  # aligned with agent.py SENTENCE_TIMEOUT_S (30 s) + margin so a stall never wedges tts_lock
 VOICES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices")
 VOICE = "mika"  # a clip in VOICES, or a CustomVoice speaker: aiden, ryan, serena, ... (TTS_VOICE in .env; speech.py --voice)
-RATE = 24000  # Breeze TTS 2 and Qwen3-TTS speak at 24 kHz, the agent's TTS_SAMPLE_RATE default
+RATE = 24000  # Breeze TTS 2 and Qwen3-TTS speak at 24 kHz, the agent's TTS_SAMPLE_RATE default (Drama 3 resampled from 44.1 kHz)
 # Separate single-thread pools keep each model on its own dedicated thread without local TTS stalling CPU Parakeet
 # during eager turns or barge-in. When both STT and TTS run on MLX, MLX_LOCK serializes individual Metal calls
 # (each STT request and each streamed TTS chunk) so Metal encoders never race and unified memory stays flat, while
@@ -131,6 +153,7 @@ def _is_silent(audio):
 
 
 _RESAMPLE_POLY = None
+_SCIPY_FIR = None
 
 
 def _get_resample_poly():
@@ -142,6 +165,17 @@ def _get_resample_poly():
         except ImportError:
             _RESAMPLE_POLY = False
     return _RESAMPLE_POLY or None
+
+
+def _get_scipy_fir():
+    global _SCIPY_FIR
+    if _SCIPY_FIR is None:
+        try:
+            from scipy.signal import firwin, upfirdn
+            _SCIPY_FIR = (firwin, upfirdn)
+        except ImportError:
+            _SCIPY_FIR = False
+    return _SCIPY_FIR or None
 
 
 def _resample(audio, src_rate, dst_rate=STT_RATE):
@@ -156,6 +190,83 @@ def _resample(audio, src_rate, dst_rate=STT_RATE):
     x_old = np.linspace(0.0, 1.0, len(audio), endpoint=False)
     x_new = np.linspace(0.0, 1.0, n_out, endpoint=False)
     return np.interp(x_new, x_old, audio).astype(np.float32)
+
+
+class _StreamResampler:
+    """Stateful click-free streaming polyphase resampler (overlap-save FIR via scipy.signal.upfirdn).
+    Produces output bit-for-bit equivalent (within float32 tolerance) to offline polyphase resampling across
+    arbitrary chunk boundaries, with zero boundary clicks and zero cumulative sample-count drift."""
+
+    def __init__(self, src_rate, dst_rate=RATE):
+        self.src_rate = int(src_rate)
+        self.dst_rate = int(dst_rate)
+        self.g = math.gcd(self.src_rate, self.dst_rate)
+        self.up = self.dst_rate // self.g
+        self.down = self.src_rate // self.g
+        self._fir = _get_scipy_fir() if self.src_rate != self.dst_rate else None
+        if self._fir is not None:
+            firwin, _ = self._fir
+            max_rate = max(self.up, self.down)
+            # Make half_len an exact multiple of down so decimation phase stays invariant on every down-aligned block
+            self._d_half = (10 * max_rate + self.down - 1) // self.down
+            self._half_len = self._d_half * self.down
+            self._h = (firwin(2 * self._half_len + 1, 1.0 / max_rate, window=("kaiser", 5.0)) * self.up).astype(np.float32)
+            # Left overlap L (exact multiple of down) and right lookahead R covering half_len upsampled taps
+            min_in = (self._half_len + self.up - 1) // self.up + 1
+            self._q_hist = (min_in + self.down - 1) // self.down
+            self._hist_len = self._q_hist * self.down
+            self._lookahead = min_in
+            self._hist = np.zeros(self._hist_len, dtype=np.float32)
+            self._pending = np.zeros(0, dtype=np.float32)
+        else:
+            self._pending = np.zeros(0, dtype=np.float32)
+
+    def push(self, chunk):
+        audio = np.asarray(chunk, dtype=np.float32).reshape(-1)
+        if not len(audio):
+            return np.zeros(0, dtype=np.float32)
+        if self.src_rate == self.dst_rate:
+            return audio
+        if self._fir is None:
+            return _resample(audio, self.src_rate, self.dst_rate)
+        _, upfirdn = self._fir
+        self._pending = np.concatenate([self._pending, audio]) if len(self._pending) else audio
+        avail = len(self._pending) - self._lookahead
+        if avail < self.down:
+            return np.zeros(0, dtype=np.float32)
+        n_blocks = avail // self.down
+        consume = n_blocks * self.down
+        window = np.concatenate([self._hist, self._pending[: consume + self._lookahead]])
+        y = upfirdn(self._h, window, up=self.up, down=self.down)
+        start = self._q_hist * self.up + self._d_half
+        out = y[start : start + n_blocks * self.up].astype(np.float32)
+        # Advance left history cleanly to the last _hist_len samples consumed
+        if consume >= self._hist_len:
+            self._hist = self._pending[consume - self._hist_len : consume].copy()
+        else:
+            self._hist = np.concatenate([self._hist[consume:], self._pending[:consume]]).copy()
+        self._pending = self._pending[consume:].copy()
+        return out
+
+    def flush(self):
+        if self.src_rate == self.dst_rate or not len(self._pending):
+            self._pending = np.zeros(0, dtype=np.float32)
+            return np.zeros(0, dtype=np.float32)
+        if self._fir is None:
+            out = _resample(self._pending, self.src_rate, self.dst_rate)
+            self._pending = np.zeros(0, dtype=np.float32)
+            return out
+        _, upfirdn = self._fir
+        rem = len(self._pending)
+        want_out = (rem * self.up + self.down - 1) // self.down
+        # Zero-pad right side to match offline upfirdn boundary
+        window = np.concatenate([self._hist, self._pending, np.zeros(self._lookahead, dtype=np.float32)])
+        y = upfirdn(self._h, window, up=self.up, down=self.down)
+        start = self._q_hist * self.up + self._d_half
+        out = y[start : start + want_out].astype(np.float32)
+        self._pending = np.zeros(0, dtype=np.float32)
+        self._hist = np.zeros(self._hist_len, dtype=np.float32)
+        return out
 
 
 def _locked_iter(gen, lock, stream_lock=None):
@@ -263,12 +374,34 @@ def load_stt(engine="mlx", name="", backend=None):
     return transcribe
 
 
+class _UpstreamStatusError(Exception):
+    """HTTP error from an internal upstream TTS backend (preserves retryable 408/409/429/5xx codes)."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = int(status)
+
+
 def clip_of(voice):
-    """voice name -> the path of its clip in VOICES without the extension, or ValueError (the 400) if there is none"""
+    """voice name -> the path of its clip in VOICES without the extension, or ValueError (the 400) if missing"""
     clip = os.path.join(VOICES, voice.lower())
     if os.path.basename(voice) != voice or not os.path.exists(clip + ".wav"):
         raise ValueError(f"Voice {voice!r}: no clip {voice.lower()}.wav in {VOICES}")
+    if not os.path.exists(clip + ".txt"):
+        raise ValueError(f"Voice {voice!r}: missing transcript {voice.lower()}.txt in {VOICES}")
     return clip
+
+
+def read_clip_text(clip, voice):
+    """Read and validate <voice>.txt as non-empty UTF-8 text (raises ValueError -> HTTP 400 on bad/empty file)."""
+    try:
+        with open(clip + ".txt", encoding="utf-8") as f:
+            text = f.read().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"Voice {voice!r}: unreadable transcript {os.path.basename(clip)}.txt ({e})") from None
+    if not text:
+        raise ValueError(f"Voice {voice!r}: empty transcript {os.path.basename(clip)}.txt")
+    return text
 
 
 def load_breeze(engine, name):
@@ -328,19 +461,185 @@ def load_breeze(engine, name):
             yield from make(text, None, None, instructions)
             return
         clip = clip_of(voice)
-        yield from make(text, clip, open(clip + ".txt").read().strip(), None)
+        yield from make(text, clip, read_clip_text(clip, voice), None)
     return speak
 
 
-def load_tts(engine, name, voice):
+def is_drama3_model(name):
+    low = (name or "").strip().lower()
+    return low in ("drama3", "drama-3", "fish-audio-drama-3", "drama3-4bit", "drama3-8bit", "drama3-bf16", "drama3-int4") \
+        or "drama-3" in low or "drama3" in low
+
+
+def resolve_drama3(engine, name=""):
+    raw = (name or "").strip()
+    low = raw.lower()
+    if engine == "cuda" and (
+        low in ("drama3-4bit", "drama3-8bit", "drama3-bf16")
+        or low.startswith("mlx-community/")
+        or "fish-audio-drama-3" in low and ("4bit" in low or "8bit" in low or "bf16" in low or "mlx" in low)
+    ):
+        raise ValueError(f"TTS model {raw!r} is an MLX build; on NVIDIA use drama3 or drama3-int4")
+    if engine == "mlx" and (
+        low == "drama3-int4"
+        or low.startswith("fishaudio/")
+        or "int4" in low
+    ):
+        raise ValueError(f"TTS model {raw!r} is an NVIDIA build; on Apple Silicon use drama3, drama3-8bit, or drama3-bf16")
+    return DRAMA3_ALIASES.get(engine, {}).get(low, raw or DRAMA3[engine])
+
+
+def load_drama3(engine, name, drama3_url=None):
+    """Fish Audio Drama 3 -> speak(text, voice, instructions): clones the voice's clip from VOICES and streams
+    24 kHz 16-bit mono PCM (stateful polyphase resample from 44.1 kHz). Rejects voice-design instructions."""
+    model_id = resolve_drama3(engine, name)
+    _get_scipy_fir()  # load scipy.signal at startup so the first streamed chunk never pays import cost
+
+    if engine == "mlx":
+        import mlx.core as mx
+        from mlx_audio.tts.utils import load_model
+        mx.set_cache_limit(2 * 1024**3)
+        model = load_model(model_id)
+        default_sr = int(getattr(model, "sample_rate", DRAMA3_RATE) or DRAMA3_RATE)
+
+        def make(text, clip, ref_text):
+            it = _locked_iter(
+                lambda: model.generate(
+                    text=text,
+                    ref_audio=clip + ".wav",
+                    ref_text=ref_text,
+                    stream=True,
+                    first_chunk_frames=4,
+                ),
+                MLX_LOCK,
+                TTS_STREAM_LOCK,
+            )
+            resampler = None
+            try:
+                for r in it:
+                    audio = np.asarray(r.audio, dtype=np.float32).reshape(-1)
+                    if not len(audio):
+                        continue
+                    sr = int(getattr(r, "sample_rate", default_sr) or default_sr)
+                    if resampler is None or resampler.src_rate != sr:
+                        if resampler is not None:
+                            tail = resampler.flush()
+                            if len(tail):
+                                yield pcm(tail)
+                        resampler = _StreamResampler(sr, RATE)
+                    out = resampler.push(audio)
+                    if len(out):
+                        yield pcm(out)
+                if resampler is not None:
+                    tail = resampler.flush()
+                    if len(tail):
+                        yield pcm(tail)
+            finally:
+                it.close()
+    else:
+        base = (drama3_url or os.environ.get("DRAMA3_URL") or DRAMA3_URL).rstrip("/")
+        wait_s = float(os.environ.get("DRAMA3_WAIT_HEALTH_S", "0") or 0)
+        timeout_s = float(os.environ.get("DRAMA3_TIMEOUT_S", str(DRAMA3_TIMEOUT_S)) or DRAMA3_TIMEOUT_S)
+        if wait_s > 0:
+            deadline = time.monotonic() + wait_s
+            ready = False
+            while time.monotonic() < deadline:
+                try:
+                    with urllib.request.urlopen(f"{base}/health", timeout=5) as r:
+                        if r.status == 200:
+                            ready = True
+                            break
+                except OSError:
+                    pass
+                time.sleep(2)
+            if not ready:
+                raise RuntimeError(f"Drama 3 server at {base}/health not ready after {wait_s:.0f}s")
+
+        def make(text, clip, ref_text):
+            payload = {
+                "model": model_id,
+                "input": text,
+                "references": [{"audio_path": os.path.abspath(clip + ".wav"), "text": ref_text}],
+                "response_format": "pcm",
+                "stream": True,
+            }
+            req = urllib.request.Request(
+                f"{base}/v1/audio/speech",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                resp = urllib.request.urlopen(req, timeout=timeout_s)
+            except urllib.error.HTTPError as e:
+                err = e.read().decode("utf-8", errors="replace")[:300]
+                if e.code in (408, 409, 429) or e.code >= 500:
+                    raise _UpstreamStatusError(e.code, f"Drama 3 server error ({e.code}): {err}") from None
+                raise ValueError(f"Drama 3 server rejected request ({e.code}): {err}") from None
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                raise _UpstreamStatusError(502, f"Drama 3 server unreachable ({e})") from None
+            with resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if any(bad in ctype for bad in ("text/", "application/json", "event-stream")):
+                    body_preview = resp.read(300).decode("utf-8", errors="replace")
+                    raise _UpstreamStatusError(502, f"Drama 3 server returned unexpected Content-Type {ctype!r}: {body_preview}")
+                if "wav" in ctype:
+                    wav_audio, wav_sr = _decode_wav(resp.read())
+                    resampler = _StreamResampler(wav_sr, RATE)
+                    out = resampler.push(wav_audio)
+                    if len(out):
+                        yield pcm(out)
+                    tail = resampler.flush()
+                    if len(tail):
+                        yield pcm(tail)
+                    return
+                hdr_sr = resp.headers.get("X-Sample-Rate") or resp.headers.get("Sample-Rate")
+                try:
+                    src_rate = int(hdr_sr) if hdr_sr else DRAMA3_RATE
+                except ValueError:
+                    src_rate = DRAMA3_RATE
+                resampler = _StreamResampler(src_rate, RATE)
+                carry = b""
+                while True:
+                    raw = resp.read(8192)
+                    if not raw:
+                        break
+                    buf = carry + raw
+                    usable = len(buf) - (len(buf) % 2)
+                    carry = buf[usable:]
+                    if not usable:
+                        continue
+                    audio = np.frombuffer(buf[:usable], dtype=np.int16).astype(np.float32) / 32768.0
+                    out = resampler.push(audio)
+                    if len(out):
+                        yield pcm(out)
+                tail = resampler.flush()
+                if len(tail):
+                    yield pcm(tail)
+
+    def speak(text, voice, instructions=""):
+        if instructions:
+            raise ValueError("Fish Audio Drama 3 clones voice clips and does not support voice design from a description")
+        clip = clip_of(voice)
+        yield from make(text, clip, read_clip_text(clip, voice))
+    return speak
+
+
+def load_tts(engine, name, voice, drama3_url=None):
     """-> speak(text, voice, instructions): an iterator of PCM chunks. Started with a voice that has a clip in VOICES:
-    Breeze TTS 2, for every clip there; else Qwen3-TTS CustomVoice, for its presets"""
+    Breeze TTS 2 (default) or Fish Audio Drama 3 (when name selects Drama 3), for every clip there; else Qwen3-TTS
+    CustomVoice, for its presets."""
     if engine not in TTS:
         raise ValueError(f"--engine {engine!r} does not run local TTS: use mlx or cuda")
     if os.path.basename(voice) != voice:
         raise SystemExit(f"--voice {voice!r}: a name, not a path (a clip goes in {VOICES})")
+    raw_name = (name or "").strip()
     if os.path.exists(os.path.join(VOICES, voice.lower()) + ".wav"):
-        speak = load_breeze(engine, name or BREEZE[engine])
+        if is_drama3_model(raw_name):
+            speak = load_drama3(engine, raw_name, drama3_url=drama3_url)
+        else:
+            breeze_name = BREEZE[engine] if raw_name.lower() in ("", "breeze", "breeze-tts-2") else raw_name
+            speak = load_breeze(engine, breeze_name)
         for _ in speak("Okay.", voice):  # warm-up: the first sentence is slow, and the first sentence is the hello
             pass
         return speak
@@ -350,7 +649,9 @@ def load_tts(engine, name, voice):
             raise ValueError("A voice from a description needs Breeze TTS 2: start the server with a clip voice (mika)")
         if os.path.exists(os.path.join(VOICES, voice.lower()) + ".wav"):
             raise ValueError(f"Voice {voice!r} is a clip: start the server with a clip voice (mika) to speak it")
-    name = name or TTS[engine]
+    if is_drama3_model(raw_name):
+        raise ValueError(f"TTS model {raw_name!r} is Fish Audio Drama 3: start the server with a clip voice (mika), not preset {voice!r}")
+    name = raw_name or TTS[engine]
     if "breeze" in name.lower():
         raise ValueError(f"TTS model {name!r} is Breeze TTS 2: start the server with a clip voice (mika), not preset {voice!r}")
     if engine == "mlx":
@@ -430,6 +731,8 @@ def app(transcribe, speak):
                     chunk = await run(TTS_WORKER, next, chunks, None)
                 except ValueError as e:
                     return web.Response(status=400, text=str(e))
+                except _UpstreamStatusError as e:
+                    return web.Response(status=e.status, text=str(e))
                 out = web.StreamResponse(headers={"Content-Type": "audio/pcm"})
                 await out.prepare(request)
                 while chunk is not None:
@@ -460,8 +763,9 @@ def parse_args(argv=None):
                    help="STT weights or alias: blank/0.6b (Qwen3-ASR 0.6B default), 1.7b, HF id, or parakeet (CPU fallback)")
     p.add_argument("--stt-backend", choices=("qwen3-asr", "parakeet"), default=None,
                    help="explicit STT backend (default: parakeet when --stt is parakeet, else qwen3-asr)")
-    p.add_argument("--tts", nargs="?", const="", help="voice weights: id or folder (blank: BREEZE for a voice in voices/, else TTS)")
+    p.add_argument("--tts", nargs="?", const="", help="voice weights or alias: blank/breeze, drama3, drama3-8bit, drama3-bf16, drama3-int4, or HF id/folder")
     p.add_argument("--voice", default="", help=f"the voice served (blank: {VOICE})")
+    p.add_argument("--drama3-url", default="", help=f"internal sglang-omni Drama 3 URL on CUDA (default: {DRAMA3_URL})")
     p.add_argument("--port", type=int, default=8301)
     a = p.parse_args(argv)
     if a.stt is None and a.stt_backend is not None:
@@ -475,7 +779,7 @@ async def main():
     VOICE = a.voice.strip() or VOICE
     loop = asyncio.get_running_loop()
     transcribe = a.stt is not None and await loop.run_in_executor(STT_WORKER, load_stt, a.engine, a.stt, a.stt_backend)
-    speak = a.tts is not None and await loop.run_in_executor(TTS_WORKER, load_tts, a.engine, a.tts, VOICE)
+    speak = a.tts is not None and await loop.run_in_executor(TTS_WORKER, load_tts, a.engine, a.tts, VOICE, a.drama3_url or None)
     runner = web.AppRunner(app(transcribe, speak))
     await runner.setup()
     host = os.environ.get("HOST", "127.0.0.1")  # this computer only; docker sets 0.0.0.0 inside the container
