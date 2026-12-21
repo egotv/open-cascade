@@ -11,7 +11,7 @@ from livekit.agents import (DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, AP
                             JobContext, JobProcess, WorkerOptions, cli, inference, llm, tts, utils)
 from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
 
-from kit.helpers import HELLO, MAX_PROMPT, TtsSanitizer, config, is_drama3_model, nudge, system_prompt, turn_note
+from kit.helpers import HELLO, MAX_PROMPT, TtsSanitizer, config, nudge, system_prompt, turn_note, use_drama3_stage_tags
 
 load_dotenv(Path(__file__).parent / ".env")  # this repo's .env only: never one in a folder above it
 CFG = config(os.environ)
@@ -141,13 +141,7 @@ def make_tts(cfg):
 def make_tts_transforms(cfg):
     """Pre-TTS text transforms: strip thinking tags, markdown, URLs and spoken stage directions, keeping [laughter]
     for Cartesia or allowlisted vocal cues when local TTS is Fish Audio Drama 3 (or TTS_STAGE_TAGS=1)."""
-    stage_flag = (cfg.get("TTS_STAGE_TAGS") or "").strip()
-    if stage_flag == "1":
-        keep_stage_tags = True
-    elif stage_flag == "0":
-        keep_stage_tags = False
-    else:
-        keep_stage_tags = cfg["TTS_PROVIDER"] == "local" and is_drama3_model(cfg["TTS_MODEL"])
+    keep_stage_tags = use_drama3_stage_tags(cfg)
     keep_laughter = cfg["TTS_PROVIDER"] == "cartesia" and not keep_stage_tags
 
     async def _clean(text):

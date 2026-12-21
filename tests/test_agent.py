@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 os.environ.update(STT_PROVIDER="local", TTS_PROVIDER="local")
 import agent
-from kit.helpers import config
+from kit.helpers import SPOKEN, SPOKEN_DRAMA3, config, plan, system_prompt, use_drama3_stage_tags
 from livekit.agents import Agent, llm
 from livekit.agents.voice.generation import _apply_text_transforms
 
@@ -37,15 +37,52 @@ def test_tts_transforms_strip_leaks_and_keep_cartesia_laughter_only():
         return "".join(out)
 
     cartesia_cfg = config({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"})
+    cartesia_off_cfg = config({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k", "TTS_STAGE_TAGS": "0"})
+    cartesia_on_cfg = config({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k", "TTS_STAGE_TAGS": "1"})
     local_cfg = config({"TTS_PROVIDER": "local"})
     drama3_cfg = config({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3"})
     drama3_off_cfg = config({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3", "TTS_STAGE_TAGS": "0"})
     stage_on_cfg = config({"TTS_PROVIDER": "local", "TTS_MODEL": "breeze", "TTS_STAGE_TAGS": "1"})
     assert asyncio.run(run(cartesia_cfg)) == "Oh hey [laughter]!"
+    assert asyncio.run(run(cartesia_off_cfg)) == "Oh hey [laughter]!"
+    assert asyncio.run(run(cartesia_on_cfg)) == "Oh [laughs] hey [laughs]!"
     assert asyncio.run(run(local_cfg)) == "Oh hey!"
     assert asyncio.run(run(drama3_cfg)) == "Oh [laughs] hey [laughs]!"
     assert asyncio.run(run(drama3_off_cfg)) == "Oh hey!"
     assert asyncio.run(run(stage_on_cfg)) == "Oh [laughs] hey [laughs]!"
+
+    # Prompt and pre-TTS sanitizer follow the exact same use_drama3_stage_tags(cfg) switch
+    for cfg, want_drama3 in (
+        (cartesia_cfg, False),
+        (cartesia_off_cfg, False),
+        (cartesia_on_cfg, True),
+        (local_cfg, False),
+        (drama3_cfg, True),
+        (drama3_off_cfg, False),
+        (stage_on_cfg, True),
+    ):
+        assert use_drama3_stage_tags(cfg) is want_drama3
+        prompt = system_prompt("Persona", cfg)
+        rendered = asyncio.run(run(cfg))
+        if want_drama3:
+            assert SPOKEN_DRAMA3 in prompt and "[laughs]" in rendered
+        else:
+            assert SPOKEN in prompt and "[laughs]" not in rendered
+
+
+def test_plan_auto_exported_drama3_enables_stage_tags_and_prompt():
+    cases = (
+        ("mlx", 96, 0, 1),
+        ("cuda", 0, 141, 1),
+        ("cuda", 0, 80, 2),
+    )
+    for engine, mem_gb, gpu_gb, gpu_count in cases:
+        env = {}
+        _, _, exports, stop = plan(env, engine, mem_gb, gpu_gb, 500, lambda r: False, gpu_count=gpu_count)
+        assert stop is None and "TTS_MODEL" in exports
+        cfg = config({**env, **exports})
+        assert use_drama3_stage_tags(cfg) is True
+        assert SPOKEN_DRAMA3 in system_prompt("Persona", cfg)
 
 
 def test_llm_node_drops_prior_silence_nudge_messages(monkeypatch):

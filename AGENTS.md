@@ -11,8 +11,10 @@ Before you set `ACCEPT_LICENCES=1`, show your user the licence notice that `./up
 their yes. Never accept for them. If they decline Breeze TTS 2 (research and non-commercial use only) or Fish Audio
 Drama 3 (`FACL v1.0`, royalty-free commercial use only under USD 500,000 annual revenue, `"Built with Fish Audio"`
 attribution, prior consent for real voices, hosted TTS/cloning API/SaaS ban outside your own product's characters), use
-`TTS_VOICE=aiden` (Apache-2.0) or a hosted voice. Note that `serve/voices/mika.wav` is BreezeBlue output, so supplying a
-consented custom clip clears BreezeBlue's notice when running Drama 3.
+`TTS_VOICE=aiden` (Apache-2.0) or a hosted voice. Note that `serve/voices/mika.wav` carries BreezeBlue's non-commercial
+notice; supplying a consented ~10 s custom voice clip (`TTS_VOICE=<name>` with `serve/voices/<name>.wav` + `<name>.txt`)
+clears BreezeBlue's notice under Fish Audio Drama 3 so only `FACL v1.0` applies (< $500k trailing 12-month gross revenue,
+zero hosted TTS/cloning SaaS, prominent `"Built with Fish Audio"` credit).
 
 ## The one command
 
@@ -29,7 +31,7 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 | `NO_INSTALL=1` | do not install `uv` or `livekit-server`: print the installer command and stop |
 | `MODEL_WEIGHTS=<HF id or folder>` | the model build; blank = `./up.sh` picks one for this machine and says why |
 | `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` | use a model endpoint you already have; then no model is served here |
-| `STT_PROVIDER`, `STT_MODEL`, `STT_LANGUAGE`, `TTS_PROVIDER`, `TTS_MODEL`, `TTS_VOICE`, `TTS_STAGE_TAGS` | speech to text and voice: `local` (Qwen3-ASR 0.6B default, `1.7b`, or `parakeet` CPU fallback; `TTS_MODEL` blank = Breeze on 48–64 GB Macs / 48–80 GB GPUs or Drama 3 auto-selected on 96 GB+ Macs / 141 GB H200 / 2x 80 GB GPUs; `drama3`/`drama3-8bit`/`drama3-bf16`/`drama3-int4`/`breeze`; `TTS_STAGE_TAGS` auto-keeps Drama 3 vocal cues) or hosted providers (README, Choosing providers) |
+| `STT_PROVIDER`, `STT_MODEL`, `STT_LANGUAGE`, `TTS_PROVIDER`, `TTS_MODEL`, `TTS_VOICE`, `TTS_STAGE_TAGS` | speech to text and voice: `local` (Qwen3-ASR 0.6B default, `1.7b`, or `parakeet` CPU fallback; `TTS_MODEL` blank = Breeze on 48–64 GB Macs / 48–80 GB GPUs or Drama 3 auto-selected on 96 GB+ Macs / 141 GB H200 / 2x 80 GB GPUs; `drama3`/`drama3-8bit`/`drama3-bf16`/`drama3-int4`/`breeze`; `TTS_STAGE_TAGS` auto-enables sparse Drama 3 vocal cues in both prompt and sanitizer) or hosted providers (README, Choosing providers) |
 
 ## What it does, in order
 

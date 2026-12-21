@@ -3,9 +3,10 @@ import re
 import pytest
 from types import SimpleNamespace
 from kit.helpers import (BANDS, CHECK_IN, DEFAULTS, DRAMA3_STAGE_TAGS, ENGLISH_STT_NOTE, GIVE_UP, GOODBYE, HELLO, LOCAL_URL,
-                         MAX_PROMPT, DEFAULT_PROMPT, NEXT_WORD, SAFETY_FLOOR, SPOKEN, TtsSanitizer, VOICE_REPO, auto_drama3,
-                         config, is_breeze_model, is_drama3_model, is_parakeet_stt, nudge, pick_weights, plan, platform,
-                         resolve_tts, sanitize_prompt, sanitize_tts, size_note, stt_repo, system_prompt, turn_note)
+                         MAX_PROMPT, DEFAULT_PROMPT, NEXT_WORD, SAFETY_FLOOR, SPOKEN, SPOKEN_DRAMA3, TtsSanitizer, VOICE_REPO,
+                         auto_drama3, config, is_breeze_model, is_drama3_model, is_parakeet_stt, nudge, pick_weights, plan,
+                         platform, resolve_tts, sanitize_prompt, sanitize_tts, size_note, stt_repo, system_prompt, turn_note,
+                         use_drama3_stage_tags)
 
 KEYS = {"STT_PROVIDER": "deepgram", "TTS_PROVIDER": "cartesia", "DEEPGRAM_API_KEY": "k", "CARTESIA_API_KEY": "k"}
 CFG = config(KEYS)
@@ -181,7 +182,7 @@ def test_env_example_lists_every_setting():
 
 
 def test_default_notes_carry_no_persona():
-    for text in (*BANDS.values(), HELLO, GOODBYE, SPOKEN, ENGLISH_STT_NOTE, SAFETY_FLOOR, NEXT_WORD, CHECK_IN, GIVE_UP):
+    for text in (*BANDS.values(), HELLO, GOODBYE, SPOKEN, SPOKEN_DRAMA3, ENGLISH_STT_NOTE, SAFETY_FLOOR, NEXT_WORD, CHECK_IN, GIVE_UP):
         assert not re.search(r"\bfriend|your own (?:take|reaction)", text), text
 
 
@@ -516,3 +517,90 @@ def test_tts_stage_tags_config_validation():
     assert config({"TTS_STAGE_TAGS": "0"})["TTS_STAGE_TAGS"] == "0"
     with pytest.raises(ValueError, match="TTS_STAGE_TAGS"):
         config({"TTS_STAGE_TAGS": "yes"})
+
+
+@pytest.mark.parametrize("env, want", [
+    # Auto (TTS_STAGE_TAGS=""): True only for local + Drama 3 aliases / HF repos / local path
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": " Drama3 "}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama-3"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "fish-audio-drama-3"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3-4bit"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3-8bit"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3-bf16"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3-int4"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "fishaudio/drama-3"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "fishaudio/drama-3-int4"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "mlx-community/fish-audio-drama-3-4bit"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "/models/fish-audio-drama-3-local"}, True),
+    # Auto (TTS_STAGE_TAGS=""): False for blank, Breeze, Qwen3-TTS presets, and all non-local providers
+    ({}, False),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "breeze"}, False),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "BreezeBlue/Breeze-TTS-2"}, False),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "mlx-community/Breeze-TTS-2-mlx-4bit"}, False),
+    ({"TTS_PROVIDER": "local", "TTS_VOICE": "aiden"}, False),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice", "TTS_VOICE": "aiden"}, False),
+    ({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"}, False),
+    ({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k", "TTS_MODEL": "drama3"}, False),
+    ({"TTS_PROVIDER": "openai", "OPENAI_API_KEY": "k"}, False),
+    ({"TTS_PROVIDER": "elevenlabs", "ELEVEN_API_KEY": "k"}, False),
+    ({"TTS_PROVIDER": "openai-compatible", "TTS_BASE_URL": "http://127.0.0.1:9000", "TTS_MODEL": "drama3"}, False),
+    # Explicit TTS_STAGE_TAGS="1" forces True everywhere
+    ({"TTS_STAGE_TAGS": "1"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "breeze", "TTS_STAGE_TAGS": "1"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_VOICE": "aiden", "TTS_STAGE_TAGS": "1"}, True),
+    ({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k", "TTS_STAGE_TAGS": "1"}, True),
+    ({"TTS_PROVIDER": "openai", "OPENAI_API_KEY": "k", "TTS_STAGE_TAGS": "1"}, True),
+    ({"TTS_PROVIDER": "elevenlabs", "ELEVEN_API_KEY": "k", "TTS_STAGE_TAGS": "1"}, True),
+    ({"TTS_PROVIDER": "openai-compatible", "TTS_BASE_URL": "http://127.0.0.1:9000", "TTS_STAGE_TAGS": "1"}, True),
+    # Explicit TTS_STAGE_TAGS="0" forces False even for local Drama 3
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3", "TTS_STAGE_TAGS": "0"}, False),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": " Drama3 ", "TTS_STAGE_TAGS": "0"}, False),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "fishaudio/drama-3", "TTS_STAGE_TAGS": "0"}, False),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": "mlx-community/fish-audio-drama-3-4bit", "TTS_STAGE_TAGS": "0"}, False),
+])
+def test_use_drama3_stage_tags(env, want):
+    assert use_drama3_stage_tags(config(env)) is want
+
+
+def test_spoken_drama3_prompt_selection_and_rules():
+    # SPOKEN_DRAMA3 matches the exact canonical Drama 3 allowlist bidirectionally, caps to at most one per reply,
+    # and forbids lists, markdown, emoji, and action stage directions
+    assert set(re.findall(r"\[[^\]]+\]", SPOKEN_DRAMA3)) == set(DRAMA3_STAGE_TAGS.values())
+    assert "at most one" in SPOKEN_DRAMA3.lower()
+    assert "action stage directions" in SPOKEN_DRAMA3.lower()
+    for banned in ("lists", "markdown", "emoji"):
+        assert banned in SPOKEN_DRAMA3.lower()
+
+    # Exact prompt match when Drama 3 stage tags are active (auto or TTS_STAGE_TAGS=1)
+    for env in (
+        {"TTS_PROVIDER": "local", "TTS_MODEL": "drama3"},
+        {"TTS_PROVIDER": "local", "TTS_MODEL": " Drama3 "},
+        {"TTS_PROVIDER": "local", "TTS_MODEL": "fishaudio/drama-3"},
+        {"TTS_PROVIDER": "local", "TTS_MODEL": "mlx-community/fish-audio-drama-3-4bit"},
+        {"TTS_PROVIDER": "local", "TTS_MODEL": "breeze", "TTS_STAGE_TAGS": "1"},
+        {"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k", "TTS_STAGE_TAGS": "1"},
+        {"TTS_PROVIDER": "openai-compatible", "TTS_BASE_URL": "http://127.0.0.1:9000", "TTS_STAGE_TAGS": "1"},
+    ):
+        prompt = system_prompt("You are a chef.", config(env))
+        assert SPOKEN_DRAMA3 in prompt
+        assert SPOKEN not in prompt
+        assert prompt == "\n\n".join(("You are a chef.", SPOKEN_DRAMA3, SAFETY_FLOOR))
+
+    # All non-Drama-3 configs and TTS_STAGE_TAGS=0 stay identical with original SPOKEN
+    for env in (
+        {},
+        {"TTS_PROVIDER": "local", "TTS_MODEL": "breeze"},
+        {"TTS_PROVIDER": "local", "TTS_VOICE": "aiden"},
+        {"TTS_PROVIDER": "local", "TTS_MODEL": "drama3", "TTS_STAGE_TAGS": "0"},
+        {"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"},
+        {"TTS_PROVIDER": "openai", "OPENAI_API_KEY": "k"},
+        {"TTS_PROVIDER": "elevenlabs", "ELEVEN_API_KEY": "k"},
+        {"TTS_PROVIDER": "openai-compatible", "TTS_BASE_URL": "http://127.0.0.1:9000"},
+        {"TTS_PROVIDER": "openai-compatible", "TTS_BASE_URL": "http://127.0.0.1:9000", "TTS_MODEL": "drama3"},
+    ):
+        cfg = config(env)
+        prompt = system_prompt("You are a chef.", cfg)
+        assert SPOKEN in prompt
+        assert SPOKEN_DRAMA3 not in prompt
+        assert prompt == "\n\n".join(("You are a chef.", SPOKEN, SAFETY_FLOOR))
