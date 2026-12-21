@@ -522,6 +522,7 @@ def test_tts_stage_tags_config_validation():
 @pytest.mark.parametrize("env, want", [
     # Auto (TTS_STAGE_TAGS=""): True only for local + Drama 3 aliases / HF repos / local path
     ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3"}, True),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": " Drama3 "}, True),
     ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama-3"}, True),
     ({"TTS_PROVIDER": "local", "TTS_MODEL": "fish-audio-drama-3"}, True),
     ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3-4bit"}, True),
@@ -551,8 +552,10 @@ def test_tts_stage_tags_config_validation():
     ({"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k", "TTS_STAGE_TAGS": "1"}, True),
     ({"TTS_PROVIDER": "openai", "OPENAI_API_KEY": "k", "TTS_STAGE_TAGS": "1"}, True),
     ({"TTS_PROVIDER": "elevenlabs", "ELEVEN_API_KEY": "k", "TTS_STAGE_TAGS": "1"}, True),
+    ({"TTS_PROVIDER": "openai-compatible", "TTS_BASE_URL": "http://127.0.0.1:9000", "TTS_STAGE_TAGS": "1"}, True),
     # Explicit TTS_STAGE_TAGS="0" forces False even for local Drama 3
     ({"TTS_PROVIDER": "local", "TTS_MODEL": "drama3", "TTS_STAGE_TAGS": "0"}, False),
+    ({"TTS_PROVIDER": "local", "TTS_MODEL": " Drama3 ", "TTS_STAGE_TAGS": "0"}, False),
     ({"TTS_PROVIDER": "local", "TTS_MODEL": "fishaudio/drama-3", "TTS_STAGE_TAGS": "0"}, False),
     ({"TTS_PROVIDER": "local", "TTS_MODEL": "mlx-community/fish-audio-drama-3-4bit", "TTS_STAGE_TAGS": "0"}, False),
 ])
@@ -561,9 +564,9 @@ def test_use_drama3_stage_tags(env, want):
 
 
 def test_spoken_drama3_prompt_selection_and_rules():
-    # SPOKEN_DRAMA3 names the exact 6 allowlisted cues, caps to at most one per reply, and forbids action stage directions
-    for cue in ("[laughs]", "[chuckles]", "[giggles]", "[sighs]", "[gasp]", "[whispering]"):
-        assert cue in SPOKEN_DRAMA3
+    # SPOKEN_DRAMA3 matches the exact canonical Drama 3 allowlist bidirectionally, caps to at most one per reply,
+    # and forbids lists, markdown, emoji, and action stage directions
+    assert set(re.findall(r"\[[^\]]+\]", SPOKEN_DRAMA3)) == set(DRAMA3_STAGE_TAGS.values())
     assert "at most one" in SPOKEN_DRAMA3.lower()
     assert "action stage directions" in SPOKEN_DRAMA3.lower()
     for banned in ("lists", "markdown", "emoji"):
@@ -572,10 +575,12 @@ def test_spoken_drama3_prompt_selection_and_rules():
     # Exact prompt match when Drama 3 stage tags are active (auto or TTS_STAGE_TAGS=1)
     for env in (
         {"TTS_PROVIDER": "local", "TTS_MODEL": "drama3"},
+        {"TTS_PROVIDER": "local", "TTS_MODEL": " Drama3 "},
         {"TTS_PROVIDER": "local", "TTS_MODEL": "fishaudio/drama-3"},
         {"TTS_PROVIDER": "local", "TTS_MODEL": "mlx-community/fish-audio-drama-3-4bit"},
         {"TTS_PROVIDER": "local", "TTS_MODEL": "breeze", "TTS_STAGE_TAGS": "1"},
         {"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k", "TTS_STAGE_TAGS": "1"},
+        {"TTS_PROVIDER": "openai-compatible", "TTS_BASE_URL": "http://127.0.0.1:9000", "TTS_STAGE_TAGS": "1"},
     ):
         prompt = system_prompt("You are a chef.", config(env))
         assert SPOKEN_DRAMA3 in prompt
@@ -591,6 +596,8 @@ def test_spoken_drama3_prompt_selection_and_rules():
         {"TTS_PROVIDER": "cartesia", "CARTESIA_API_KEY": "k"},
         {"TTS_PROVIDER": "openai", "OPENAI_API_KEY": "k"},
         {"TTS_PROVIDER": "elevenlabs", "ELEVEN_API_KEY": "k"},
+        {"TTS_PROVIDER": "openai-compatible", "TTS_BASE_URL": "http://127.0.0.1:9000"},
+        {"TTS_PROVIDER": "openai-compatible", "TTS_BASE_URL": "http://127.0.0.1:9000", "TTS_MODEL": "drama3"},
     ):
         cfg = config(env)
         prompt = system_prompt("You are a chef.", cfg)
