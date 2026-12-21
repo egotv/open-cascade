@@ -72,6 +72,39 @@ has_licence() {  # has_licence PART ACCEPTED: 0 when PART (or 1) is in comma-sep
   case ",$acc," in (*,1,* | *,"$1",*) return 0 ;; esac
   return 1
 }
+system=$(uname -s) machine=$(uname -m)
+mem=$(sysctl -n hw.memsize 2>/dev/null || /usr/sbin/sysctl -n hw.memsize 2>/dev/null || awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo 2>/dev/null || echo 0)
+[ -n "$mem" ] || mem=0
+gpu=0 gpu_count=0
+if command -v nvidia-smi >/dev/null 2>&1; then
+  gpu=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc 0-9)
+  gpu_count=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | grep -c '[0-9]' || true)
+fi
+[ -n "$gpu" ] || gpu=0
+[ -n "$gpu_count" ] || gpu_count=0
+eff_gpu_count=$gpu_count
+if [ "${CUDA_VISIBLE_DEVICES+set}" = set ]; then
+  cvd=$(trim "${CUDA_VISIBLE_DEVICES:-}")
+  case "$cvd" in
+    "" | -1 | none | NoDevFiles) eff_gpu_count=0; gpu=0 ;;
+    *) vis_count=$(printf '%s' "$cvd" | tr ',' '\n' | grep -c '[^[:space:]]' || true)
+       [ "$vis_count" -lt "$eff_gpu_count" ] && eff_gpu_count=$vis_count ;;
+  esac
+fi
+auto_drama3_hw() {
+  if [ "$system" = Darwin ] && [ "$machine" = arm64 ]; then
+    awk -v m="$mem" 'BEGIN { exit !(m / 1073741824 >= 96) }'
+    return $?
+  fi
+  if [ "$gpu" -gt 0 ] && [ "$eff_gpu_count" -gt 0 ]; then
+    local tp_val
+    tp_val=$(get TP | tr -dc 0-9)
+    [ -n "$tp_val" ] && [ "$tp_val" -ge 1 ] || tp_val=1
+    awk -v g="$gpu" -v n="$eff_gpu_count" -v tp="$tp_val" 'BEGIN { gb = g / 1024; exit !(gb >= 135 || (n >= 2 && tp < n && gb >= 70)) }'
+    return $?
+  fi
+  return 1
+}
 parts() {  # the parts with terms this setup uses
   echo turn-detector
   case "$(get STT_PROVIDER)" in
@@ -82,9 +115,21 @@ parts() {  # the parts with terms this setup uses
   case "$(get TTS_PROVIDER)" in
     "" | local)
       voice=$(get TTS_VOICE | tr A-Z a-z)
+      voice=${voice:-mika}
       tmodel=$(get TTS_MODEL | tr A-Z a-z)
-      if [ -f "serve/voices/${voice:-mika}.wav" ]; then echo breeze
-      else case "$tmodel" in *breeze*) echo breeze ;; esac
+      use_drama3=0
+      case "$tmodel" in
+        drama3 | drama-3 | fish-audio-drama-3 | drama3-4bit | drama3-8bit | drama3-bf16 | drama3-int4 | *drama-3* | *drama3*) use_drama3=1 ;;
+        "") [ -f "serve/voices/$voice.wav" ] && auto_drama3_hw && use_drama3=1 ;;
+      esac
+      if [ "$use_drama3" = 1 ]; then
+        echo drama3
+        # mika.wav is BreezeBlue non-commercial output; supplying your own consented clip clears BreezeBlue's notice
+        [ "$voice" = mika ] && [ -f "serve/voices/mika.wav" ] && echo breeze
+      elif [ -f "serve/voices/$voice.wav" ]; then
+        echo breeze
+      else
+        case "$tmodel" in *breeze*) echo breeze ;; esac
       fi ;;
     *) echo hosted ;;
   esac
@@ -98,6 +143,14 @@ line() {  # the notice line of one part, word for word as approved
   and Non-Commercial License 1.1: research and non-commercial use only, the audio it makes included; commercial use
   needs a separate written licence from BreezeBlue (https://breezeblue.ai). Its notice: "Breeze TTS 2 is licensed under
   the BreezeBlue Research and Non-Commercial License Agreement. Copyright (c) 2026 RESONIA, INC. All Rights Reserved."
+L
+    drama3) cat <<'L' ;;
+- Fish Audio Drama 3 (Fish Audio Community License Agreement, Version 1.0 / FACL v1.0): royalty-free commercial use
+  applies only while trailing 12-month aggregate gross revenue (Licensee and Affiliates) is under USD 500,000. Hosted
+  TTS or voice-cloning API/SDK/SaaS offerings are prohibited regardless of revenue (except generating speech for your
+  own product's characters or AI companion replies). Requires prominent "Built with Fish Audio" attribution, prior
+  consent before cloning or imitating any identifiable real person, and prohibits distilling or training competing
+  speech/audio models on Drama 3 or its outputs.
 L
     turn-detector) cat <<'L' ;;
 - The turn detector (LiveKit Model License): "you may use these LiveKit models freely but can only use them together
@@ -116,29 +169,29 @@ if [ -n "$new" ]; then
   echo "Licences. This repo's code is Apache-2.0. It downloads and runs parts that have their own licences (all of them in"
   echo "THIRD-PARTY.md). You accept a part's terms when you use that part:"
   echo
-  for p in breeze turn-detector parakeet model hosted; do echo "$new" | grep -qx "$p" && line "$p"; done
-  breeze=$(echo "$new" | grep -x breeze || true)
+  for p in breeze drama3 turn-detector parakeet model hosted; do echo "$new" | grep -qx "$p" && line "$p"; done
+  voice_terms=$(echo "$new" | grep -Ex 'breeze|drama3' || true)
   echo
   echo "  y  I accept these terms; go on"
-  [ -n "$breeze" ] && echo "  a  use the local voice aiden instead of Breeze TTS 2 (Qwen3-TTS, Apache-2.0); go on"
+  [ -n "$voice_terms" ] && echo "  a  use the local voice aiden instead (Qwen3-TTS, Apache-2.0); go on"
   echo "  q  quit"
   if [ "$(trim "${ACCEPT_LICENCES:-}")" = 1 ]; then answer=y
   elif [ -t 0 ]; then printf "> "; read -r answer
   else
     echo
     echo "No terminal to answer in. Once you have read these terms and accept them: ACCEPT_LICENCES=1 ./up.sh"
-    [ -n "$breeze" ] && echo "(with the voice aiden instead: TTS_VOICE=aiden ACCEPT_LICENCES=1 ./up.sh). An AI agent asks its user first."
-    [ -n "$breeze" ] || echo "An AI agent asks its user first."
+    [ -n "$voice_terms" ] && echo "(with the voice aiden instead: TTS_VOICE=aiden ACCEPT_LICENCES=1 ./up.sh). An AI agent asks its user first."
+    [ -n "$voice_terms" ] || echo "An AI agent asks its user first."
     exit 2
   fi
   case "$answer" in
     y | Y | yes) ;;
-    a | A) [ -n "$breeze" ] || { echo "Stopped. Nothing was downloaded."; exit 1; }
+    a | A) [ -n "$voice_terms" ] || { echo "Stopped. Nothing was downloaded."; exit 1; }
       setenv TTS_VOICE aiden; echo "TTS_VOICE=aiden set in .env"; export TTS_VOICE=aiden
-      case "$(get TTS_MODEL | tr A-Z a-z)" in *breeze*) setenv TTS_MODEL ""; export TTS_MODEL="" ;; esac ;;
+      case "$(get TTS_MODEL | tr A-Z a-z)" in *breeze* | *drama-3* | *drama3*) setenv TTS_MODEL ""; export TTS_MODEL="" ;; esac ;;
     *) echo "Stopped. Nothing was downloaded."; exit 1 ;;
   esac
-  # keep every part accepted so far; a part added later (say, back to the Breeze voice) is asked for on its own
+  # keep every part accepted so far; a part added later (say, back to the Breeze or Drama 3 voice) is asked for on its own
   kept=$( { echo "$accepted" | tr -d '[:space:]' | tr , '\n'; parts; } | grep . | sort -u | paste -sd , -)
   setenv ACCEPT_LICENCES "$kept"; echo "answer kept in .env (ACCEPT_LICENCES=$kept): asked again only for a part added later"
 fi
@@ -158,35 +211,46 @@ start() {
 
 # what runs here (kit/helpers.py, plan): settings, keys, the build for this machine, the disk for the downloads. Fail now,
 # not after a long download. .env is read by python-dotenv, as the agent reads it (the shell environment wins over .env).
-system=$(uname -s) machine=$(uname -m)
-mem=$(sysctl -n hw.memsize 2>/dev/null || awk '/MemTotal/ {print $2 * 1024}' /proc/meminfo)
-gpu=0; command -v nvidia-smi >/dev/null && gpu=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -dc 0-9)
-[ -n "$gpu" ] || gpu=0
-plan=$(MEM="$mem" GPU="$gpu" SYSTEM="$system" MACHINE="$machine" uv run python -c 'import os, shlex, shutil, sys
+plan=$(MEM="$mem" GPU="$gpu" GPU_COUNT="$gpu_count" SYSTEM="$system" MACHINE="$machine" uv run python -c 'import os, shlex, shutil, sys
 from pathlib import Path
 from dotenv import load_dotenv; load_dotenv(".env")  # this folder only, never a parent folder
-from kit.helpers import config, is_breeze_model, is_parakeet_stt, plan, platform
+from kit.helpers import _effective_gpu_count, _parse_tp, config, is_breeze_model, is_drama3_model, is_parakeet_stt, plan, platform, resolve_tts
 e = os.environ
 engine = platform(e["SYSTEM"], e["MACHINE"], e["GPU"] != "0") or ""
+mem_gb, gpu_gb, gpu_count = int(e["MEM"]) / 2**30, int(e["GPU"]) / 1024, max(0, int(e["GPU_COUNT"] or "0"))
+eff_gpus = _effective_gpu_count(e, gpu_count) if engine == "cuda" else 0
+tp = _parse_tp(e) if engine == "cuda" else 1
 hub = Path(e.get("HF_HUB_CACHE") or Path(e.get("HF_HOME") or Path.home() / ".cache" / "huggingface") / "hub")
 cached = lambda repo: any((hub / ("models--" + repo.replace("/", "--")) / "snapshots").glob("*/*"))
 disk = next(p for p in (hub, *hub.parents) if p.exists())
 try:
-    weights, lines, exports, stop = plan(e, engine, int(e["MEM"]) / 2**30, int(e["GPU"]) / 1024, shutil.disk_usage(disk).free / 1e9, cached)
+    weights, lines, exports, stop = plan(e, engine, mem_gb, gpu_gb, shutil.disk_usage(disk).free / 1e9, cached, gpu_count=gpu_count)
 except ValueError as err:
     weights, lines, exports, stop = None, [], {}, str(err)
 for line in lines: print("echo " + shlex.quote(line))
 if stop: print("echo; echo " + shlex.quote(stop) + "; exit 1"); sys.exit()
 cfg = config(e)
-print("model_weights=" + shlex.quote(weights or "") + " engine=" + engine)
+print("model_weights=" + shlex.quote(weights or "") + " engine=" + engine + " eff_gpus=" + str(eff_gpus))
 for k in ("MODEL_BASE_URL", "LIVEKIT_URL", "WEB_PORT"): print(k.lower() + "=" + shlex.quote(e.get(k, "").strip()))
-for k in ("STT_PROVIDER", "STT_MODEL", "TTS_PROVIDER", "TTS_MODEL", "TTS_VOICE"): print(k.lower() + "=" + shlex.quote(cfg[k]))
+for k in ("STT_PROVIDER", "STT_MODEL", "TTS_PROVIDER", "TTS_VOICE"): print(k.lower() + "=" + shlex.quote(cfg[k]))
 print("stt_is_parakeet=" + ("1" if cfg["STT_PROVIDER"] == "local" and is_parakeet_stt(cfg["STT_MODEL"]) else "0"))
 tts_voice_l = (cfg["TTS_VOICE"] or "mika").lower()
-tts_breeze = cfg["TTS_PROVIDER"] == "local" and ((Path("serve/voices") / (tts_voice_l + ".wav")).exists() or is_breeze_model(cfg["TTS_MODEL"]))
-print("tts_is_breeze=" + ("1" if tts_breeze else "0"))
+tts_model_eff = cfg["TTS_MODEL"]
+tts_is_drama3 = False
+tts_is_breeze = False
+if cfg["TTS_PROVIDER"] == "local":
+    tts_kind, tts_repo, _ = resolve_tts(engine, cfg["TTS_MODEL"], tts_voice_l, mem_gb, gpu_gb, eff_gpus, tp=tp)
+    tts_is_drama3 = tts_kind == "drama3"
+    if tts_is_drama3:
+        tts_model_eff = tts_repo
+        tts_is_breeze = tts_voice_l == "mika" and (Path("serve/voices") / "mika.wav").exists()
+    else:
+        tts_is_breeze = tts_kind == "breeze" or is_breeze_model(cfg["TTS_MODEL"])
+print("tts_model=" + shlex.quote(tts_model_eff))
+print("tts_is_drama3=" + ("1" if tts_is_drama3 else "0"))
+print("tts_is_breeze=" + ("1" if tts_is_breeze else "0"))
 for k, v in exports.items(): print("echo " + shlex.quote(f"{k}={v}") + "; export " + k + "=" + shlex.quote(v))
-for k in ("TP", "GPU_MEM", "MAX_LEN", "ADAPTER", "HOST"):  # serve/vllm.sh reads these from the environment
+for k in ("TP", "GPU_MEM", "MAX_LEN", "ADAPTER", "HOST", "DRAMA3_URL", "DRAMA3_PORT", "DRAMA3_VENV", "DRAMA3_MEM_FRACTION", "DRAMA3_EXTRA_ARGS"):
     if e.get(k): print("export " + k + "=" + shlex.quote(e[k]))')
 eval "$plan"
 
@@ -199,7 +263,9 @@ runtime_parts() {
     *) echo hosted ;;
   esac
   case "$tts_provider" in
-    local) [ "${tts_is_breeze:-0}" = 1 ] && echo breeze ;;
+    local)
+      [ "${tts_is_drama3:-0}" = 1 ] && echo drama3
+      [ "${tts_is_breeze:-0}" = 1 ] && echo breeze ;;
     *) echo hosted ;;
   esac
   case "$model_base_url" in "" | http://127.0.0.1[:/]* | http://localhost[:/]*) echo model ;; *) echo hosted ;; esac
@@ -251,6 +317,30 @@ if [ -n "$weights" ] && [ -n "$local_model" ]; then
 fi
 
 # local speech to text and voice: one server (serve/speech.py) on 8301 for whichever of the two is local
+if [ "$tts_provider" = local ] && [ "${tts_is_drama3:-0}" = 1 ]; then
+  export TTS_MODEL="$tts_model"
+  if [ "$engine" = cuda ]; then
+    if [ -n "${DRAMA3_URL:-}" ]; then
+      echo "using configured DRAMA3_URL=$DRAMA3_URL"
+    else
+      drama3_port="${DRAMA3_PORT:-8302}"
+      if [ -z "${CUDA_VISIBLE_DEVICES:-}" ] && [ "${eff_gpus:-0}" -ge 2 ] && [ "${TP:-1}" = 1 ] && [ -n "${local_model:-}" ]; then
+        CUDA_VISIBLE_DEVICES=1 start drama3 sh serve/drama3.sh "$tts_model" "$drama3_port"
+      else
+        start drama3 sh serve/drama3.sh "$tts_model" "$drama3_port"
+      fi
+      export DRAMA3_URL="http://127.0.0.1:$drama3_port"
+      echo "waiting for Fish Audio Drama 3: first start downloads weights and compiles CUDA graphs"
+      t0=$SECONDS
+      until curl -sf -m 5 "$DRAMA3_URL/health" >/dev/null; do
+        kill -0 "${pids##* }" 2>/dev/null || { echo "the Drama 3 server stopped: see logs/drama3.log"; exit 1; }
+        echo "  $((SECONDS - t0)) s: $(tail -c 300 logs/drama3.log | tr '\r' '\n' | grep . | tail -1 | cut -c1-120)"
+        sleep 10
+      done
+      echo "Drama 3 ready after $((SECONDS - t0)) s"
+    fi
+  fi
+fi
 set --
 [ "$stt_provider" = local ] && set -- --stt "$stt_model"
 [ "$tts_provider" = local ] && set -- "$@" --tts "$tts_model" --voice "$tts_voice"

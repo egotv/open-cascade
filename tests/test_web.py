@@ -55,7 +55,7 @@ def site(monkeypatch, tmp_path):
     """the page server with serve/voices/ in tmp_path (mika in it), and a stand-in speech server: -> (port, asked)"""
     (tmp_path / "mika.wav").write_bytes(b"x"), (tmp_path / "mika.txt").write_text("words\n")
     monkeypatch.setattr(server, "VOICES", tmp_path)
-    for k in ("TTS_PROVIDER", "TTS_VOICE"):
+    for k in ("TTS_PROVIDER", "TTS_VOICE", "TTS_MODEL"):
         monkeypatch.delenv(k, raising=False)
     asked = []
     monkeypatch.setattr(server, "speech", lambda text, voice="", instructions="": asked.append((text, voice, instructions)) or clip(10))
@@ -83,7 +83,7 @@ def test_the_page_and_its_logo_load_with_nothing_else_running(site):
 
 def test_make_a_voice_from_a_clip_then_call_with_it(site, tmp_path):
     port, asked = site
-    assert json.loads(call(port, "GET", "/voices")[1]) == {"voices": ["mika"], "default": "mika", "maker": True}
+    assert json.loads(call(port, "GET", "/voices")[1]) == {"voices": ["mika"], "default": "mika", "maker": True, "voice_design": True}
     wav = base64.b64encode(clip(10)).decode()
     good = {"name": "Caller-1", "consent": True, "words": " Hey,  it's me. ", "wav": wav}
     assert call(port, "POST", "/voices", {**good, "consent": False})[0] == 400  # no tick, no voice
@@ -130,10 +130,30 @@ def test_upload_size_cap_and_no_maker_without_breeze(site, monkeypatch, tmp_path
     c.putrequest("POST", "/voices"), c.putheader("Content-Length", str(server.MAX_CLIP + 1)), c.endheaders()
     assert c.getresponse().status == 413  # refused on the header, before the body is read
     monkeypatch.setenv("TTS_VOICE", "aiden")  # a Qwen3-TTS preset: no clips, no maker
-    assert json.loads(call(port, "GET", "/voices")[1]) == {"voices": list(server.PRESETS), "default": "aiden", "maker": False}
+    assert json.loads(call(port, "GET", "/voices")[1]) == {
+        "voices": list(server.PRESETS), "default": "aiden", "maker": False, "voice_design": False,
+    }
     assert call(port, "POST", "/voices", {"name": "a", "consent": True, "description": "x"})[0] == 400
     monkeypatch.setenv("TTS_PROVIDER", "cartesia")  # hosted: the voice is set in .env
     assert json.loads(call(port, "GET", "/voices")[1])["voices"] == []
+
+
+def test_drama3_web_voices_disables_voice_design_but_keeps_clip_upload(site, monkeypatch, tmp_path):
+    port, asked = site
+    monkeypatch.setenv("TTS_MODEL", "mlx-community/fish-audio-drama-3-4bit")
+    assert json.loads(call(port, "GET", "/voices")[1]) == {
+        "voices": ["mika"], "default": "mika", "maker": True, "voice_design": False,
+    }
+    # Voice description is rejected with 400 under Drama 3 and nothing is written
+    code, body = call(port, "POST", "/voices", {"name": "old-man", "consent": True, "description": "a deep old man"})
+    assert code == 400 and b"Breeze TTS 2" in body
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["mika.txt", "mika.wav"]
+    # Uploading/recording a clip, hearing a sample, and deleting still work cleanly
+    wav = base64.b64encode(clip(10)).decode()
+    assert call(port, "POST", "/voices", {"name": "my-clip", "consent": True, "words": "Hello there.", "wav": wav}) == (200, b'{"name": "my-clip"}')
+    sample_code, sample_wav = call(port, "GET", "/voices/my-clip/sample")
+    assert sample_code == 200 and sample_wav[:4] == b"RIFF" and asked[-1][1] == "my-clip"
+    assert call(port, "DELETE", "/voices/my-clip")[0] == 200
 
 
 @pytest.mark.parametrize("module", ["server", "agent"])
@@ -162,3 +182,5 @@ def test_index_html_aec_ux_and_default_prompt():
     assert "setMicrophoneEnabled(true, MIC_AUDIO)" in html
     assert 'id="voicehint"' in html and "setCallControls(true)" in html
     assert "Mic live" in html and "Requesting microphone" in html
+    assert "r.voice_design" in html and 'data-mode="describe"' in html and "Built with Fish Audio" in html
+    assert 'id="fishattr"' in html
