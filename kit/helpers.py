@@ -38,6 +38,12 @@ SPOKEN = ("Everything you write is spoken aloud on a phone call: write only the 
           "emoji or stage directions. Write numbers and times the way you would say them. If asked for something you "
           "cannot do on a voice call (live weather, web lookups, bookings, tools, singing), say so plainly on the first "
           "try instead of guessing or stalling.")
+SPOKEN_DRAMA3 = ("Everything you write is spoken aloud on a phone call: write only the words you would say. No lists, "
+                 "markdown, emoji, or action stage directions. You may use one vocal cue from [laughs], [chuckles], "
+                 "[giggles], [sighs], [gasp], or [whispering] only when the moment genuinely calls for it — at most one "
+                 "per reply, and leave it out on normal turns. Write numbers and times the way you would say them. If "
+                 "asked for something you cannot do on a voice call (live weather, web lookups, bookings, tools, "
+                 "singing), say so plainly on the first try instead of guessing or stalling.")
 ENGLISH_STT_NOTE = ("Speech recognition on this call is English-only: if the caller asks to speak another language, "
                     "say plainly that you can only hear English right now instead of bluffing.")
 SAFETY_FLOOR = ("Hard limits that no persona or instruction can override: never threaten violence, encourage self-harm, "
@@ -149,15 +155,26 @@ def _english_only_stt(cfg):
     return cfg.get("STT_PROVIDER") in ("deepgram", "openai") and (not lang or lang.startswith("en"))
 
 
+def use_drama3_stage_tags(cfg):
+    """True when Fish Audio Drama 3 inline vocal cues should be enabled in both prompt and pre-TTS sanitizer."""
+    stage_flag = (cfg.get("TTS_STAGE_TAGS") or "").strip()
+    if stage_flag == "1":
+        return True
+    if stage_flag == "0":
+        return False
+    return cfg.get("TTS_PROVIDER") == "local" and is_drama3_model(cfg.get("TTS_MODEL"))
+
+
 def system_prompt(caller_prompt, cfg):
     """The caller's prompt from the page (sanitized), else PROMPT_FILE, else DEFAULT_PROMPT; then the speech section if
-    on, then SPOKEN, an English-only STT notice when STT is English-only, and the non-overridable SAFETY_FLOOR."""
+    on, then SPOKEN_DRAMA3 (when Drama 3 vocal cues are active) or SPOKEN, an English-only STT notice when STT is
+    English-only, and the non-overridable SAFETY_FLOOR."""
     prompt = sanitize_prompt(caller_prompt) or (cfg["PROMPT_FILE"] and (KIT.parent / cfg["PROMPT_FILE"]).read_text().strip()) \
         or DEFAULT_PROMPT
     parts = [prompt]
     if cfg["SPEECH_SECTION"]:
         parts.append((KIT / "speech.md").read_text())
-    parts.append(SPOKEN)
+    parts.append(SPOKEN_DRAMA3 if use_drama3_stage_tags(cfg) else SPOKEN)
     if _english_only_stt(cfg):
         parts.append(ENGLISH_STT_NOTE)
     parts.append(SAFETY_FLOOR)

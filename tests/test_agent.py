@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 os.environ.update(STT_PROVIDER="local", TTS_PROVIDER="local")
 import agent
-from kit.helpers import config
+from kit.helpers import SPOKEN, SPOKEN_DRAMA3, config, system_prompt, use_drama3_stage_tags
 from livekit.agents import Agent, llm
 from livekit.agents.voice.generation import _apply_text_transforms
 
@@ -46,6 +46,14 @@ def test_tts_transforms_strip_leaks_and_keep_cartesia_laughter_only():
     assert asyncio.run(run(drama3_cfg)) == "Oh [laughs] hey [laughs]!"
     assert asyncio.run(run(drama3_off_cfg)) == "Oh hey!"
     assert asyncio.run(run(stage_on_cfg)) == "Oh [laughs] hey [laughs]!"
+
+    # Prompt and pre-TTS sanitizer follow the exact same use_drama3_stage_tags(cfg) switch
+    for cfg in (cartesia_cfg, local_cfg, drama3_cfg, drama3_off_cfg, stage_on_cfg):
+        prompt = system_prompt("Persona", cfg)
+        if use_drama3_stage_tags(cfg):
+            assert SPOKEN_DRAMA3 in prompt and "[laughs]" in asyncio.run(run(cfg))
+        else:
+            assert SPOKEN in prompt and "[laughs]" not in asyncio.run(run(cfg))
 
 
 def test_llm_node_drops_prior_silence_nudge_messages(monkeypatch):
