@@ -32,6 +32,7 @@ from `.env.example` on first run; the shell environment wins over `.env`.
 | `MODEL_WEIGHTS=<HF id or folder>` | the model build; blank = `./up.sh` picks one for this machine and says why |
 | `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` | use a model endpoint you already have; then no model is served here |
 | `STT_PROVIDER`, `STT_MODEL`, `STT_LANGUAGE`, `TTS_PROVIDER`, `TTS_MODEL`, `TTS_VOICE`, `TTS_STAGE_TAGS` | speech to text and voice: `local` (Qwen3-ASR 0.6B default, `1.7b`, or `parakeet` CPU fallback; `TTS_MODEL` blank = Breeze on 48–64 GB Macs / 48–80 GB GPUs or Drama 3 auto-selected on 96 GB+ Macs / 141 GB H200 / 2x 80 GB GPUs; `drama3`/`drama3-8bit`/`drama3-bf16`/`drama3-int4`/`breeze`; `TTS_STAGE_TAGS` auto-enables sparse Drama 3 vocal cues in both prompt and sanitizer) or hosted providers (README, Choosing providers) |
+| `TURN_HOLD`, `BACKGROUND_GATE`, `WORDS_PAUSE`, `LAUGH_BUDGET`, `EARLY_FAREWELL_GUARD`, `STT_ENDPOINTING_MS`, `SILENCE_NUDGE_S` | Turn-taking & anti-cutoff harness (all ON by default, 0 GiB extra VRAM): dynamic linguistic turn-hold (`0.55..1.50 s`, `unlikely_threshold=0.055`, `preemptive_tts=False`), Deepgram `150 ms` endpointing, `12 s` silence nudge, `6 dB` speaking / `14 dB` listening-tail background gate, streaming-STT backchannel/filler guard, calibrated `LaughBudget` (`3/300 s`, cooldown `3`, Turn 0–1 + neutral-ack block, persistent caller dial-back), and early STT farewell-hallucination guard |
 
 ## What it does, in order
 
