@@ -8,10 +8,14 @@ from pathlib import Path
 import aiohttp
 from dotenv import load_dotenv
 from livekit.agents import (DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, APIConnectionError, APIStatusError, APITimeoutError,
-                            JobContext, JobProcess, WorkerOptions, cli, inference, llm, tts, utils)
+                            JobContext, JobProcess, WorkerOptions, cli, inference, llm, stt, tts, utils)
 from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
 
-from kit.helpers import HELLO, MAX_PROMPT, TtsSanitizer, config, nudge, system_prompt, turn_note, use_drama3_stage_tags
+from kit.background_gate import install_background_gate
+from kit.helpers import (HELLO, MAX_PROMPT, FarewellGuard, LaughBudget, TtsSanitizer, config, nudge, system_prompt,
+                         turn_note, use_drama3_stage_tags)
+from kit.turn_hold import LinguisticTurnDetector
+from kit.words_pause import STOP_WORD, install_words_pause
 
 load_dotenv(Path(__file__).parent / ".env")  # this repo's .env only: never one in a folder above it
 CFG = config(os.environ)
@@ -74,12 +78,22 @@ def _openai_stt_language(lang):
     return "yue" if key in _CANTONESE_HINTS else lang
 
 
+def is_streaming_stt(cfg):
+    """True when the configured STT provider streams interim transcripts while the caller speaks."""
+    return cfg.get("STT_PROVIDER") == "deepgram"
+
+
 def make_stt(cfg):
     p, model, lang = cfg["STT_PROVIDER"], cfg["STT_MODEL"], cfg["STT_LANGUAGE"]
     low = lang.lower()
     if p == "deepgram":
         dg_lang = "multi" if low == "auto" else lang
-        return deepgram.STT(**_set(model=model, language=dg_lang))
+        return deepgram.STT(
+            **_set(model=model, language=dg_lang),
+            endpointing_ms=cfg["STT_ENDPOINTING_MS"],
+            punctuate=True,
+            interim_results=True,
+        )
     oa_lang = _openai_stt_language(lang)
     if p == "openai":
         if low in ("auto", "multi"):
@@ -93,6 +107,36 @@ def make_stt(cfg):
         extra = {"detect_language": True} if low in ("auto", "multi") else _set(language=oa_lang)
     return openai.STT(base_url=cfg["STT_BASE_URL"], api_key=cfg["STT_API_KEY"] or "none",
                       model=model or ("local" if p == "local" else "whisper-1"), use_realtime=False, **extra)
+
+
+def make_turn_handling(cfg):
+    """Build LiveKit turn_handling options: dynamic LinguisticTurnDetector (0.55..1.50s, preemptive_tts=False)
+    when TURN_HOLD=1, or stock v1-mini + VAD interruption when TURN_HOLD=0."""
+    if not cfg["TURN_HOLD"]:
+        return {"turn_detection": inference.TurnDetector(version="v1-mini"), "interruption": {"mode": "vad"}}
+    detector = LinguisticTurnDetector(
+        version="v1-mini",
+        local_fallback=True,
+        unlikely_threshold=cfg["TURN_HOLD_THRESHOLD"],
+    )
+    return {
+        "turn_detection": detector,
+        "endpointing": {
+            "mode": "dynamic",
+            "min_delay": cfg["TURN_HOLD_MIN_S"],
+            "max_delay": cfg["TURN_HOLD_MAX_S"],
+        },
+        "interruption": {
+            "mode": "vad",
+            "min_duration": 0.5,
+            "resume_false_interruption": True,
+            "false_interruption_timeout": 1.5,
+        },
+        "preemptive_generation": {
+            "enabled": True,
+            "preemptive_tts": False,
+        },
+    }
 
 
 DEFAULT_STOP_STRINGS = ("<turn|>",)
@@ -138,14 +182,19 @@ def make_tts(cfg):
     return SpeechServer(cfg)  # local (serve/speech.py) or openai-compatible
 
 
-def make_tts_transforms(cfg):
+def make_tts_transforms(cfg, *, laugh_budget=None):
     """Pre-TTS text transforms: strip thinking tags, markdown, URLs and spoken stage directions, keeping [laughter]
-    for Cartesia or allowlisted vocal cues when local TTS is Fish Audio Drama 3 (or TTS_STAGE_TAGS=1)."""
+    for Cartesia or allowlisted vocal cues when local TTS is Fish Audio Drama 3 (or TTS_STAGE_TAGS=1), and enforcing
+    an optional per-call LaughBudget."""
     keep_stage_tags = use_drama3_stage_tags(cfg)
     keep_laughter = cfg["TTS_PROVIDER"] == "cartesia" and not keep_stage_tags
 
     async def _clean(text):
-        cleaner = TtsSanitizer(keep_laughter=keep_laughter, keep_stage_tags=keep_stage_tags)
+        cleaner = TtsSanitizer(
+            keep_laughter=keep_laughter,
+            keep_stage_tags=keep_stage_tags,
+            laugh_budget=laugh_budget,
+        )
         async for chunk in text:
             out = cleaner.feed(chunk)
             if out:
@@ -158,10 +207,64 @@ def make_tts_transforms(cfg):
 
 
 class Call(Agent):
-    def __init__(self, room, prompt, nudge_ids=None):
+    def __init__(
+        self,
+        room,
+        prompt,
+        nudge_ids=None,
+        *,
+        turn_detector=None,
+        laugh_budget=None,
+        farewell_guard=None,
+        streaming_stt=False,
+        cfg=None,
+    ):
         super().__init__(instructions=prompt)
         self.room = room
         self.nudge_ids = nudge_ids if nudge_ids is not None else set()
+        self.turn_detector = turn_detector
+        self.laugh_budget = laugh_budget
+        self.farewell_guard = farewell_guard
+        self.streaming_stt = bool(streaming_stt)
+        self.cfg = cfg if cfg is not None else CFG
+
+    async def stt_node(self, audio, model_settings):
+        """Filter non-meaningful streaming barge-in noises (`WordsPause`) and feed transcripts into `LinguisticTurnDetector`."""
+        transcripts = (
+            stt.SpeechEventType.INTERIM_TRANSCRIPT,
+            stt.SpeechEventType.PREFLIGHT_TRANSCRIPT,
+            stt.SpeechEventType.FINAL_TRANSCRIPT,
+        )
+        activity = getattr(self, "_activity", None)
+        rule = install_words_pause(
+            activity,
+            enabled=bool(self.cfg.get("WORDS_PAUSE", True)),
+            streaming_stt=self.streaming_stt,
+        )
+        detector = self.turn_detector
+        if detector is None and activity is not None:
+            detector = getattr(activity, "_turn_detection", None)
+            if detector is None:
+                ar = getattr(activity, "_audio_recognition", None)
+                detector = getattr(ar, "_turn_detector", None) if ar is not None else None
+        async for ev in Agent.default.stt_node(self, audio, model_settings):
+            text = ev.alternatives[0].text if ev.type in transcripts and ev.alternatives else ""
+            if text:
+                if rule is not None and not rule.heard(ev):
+                    continue
+                if self.streaming_stt and self.cfg.get("WORDS_PAUSE", True) and activity is not None:
+                    speech = getattr(activity, "current_speech", None)
+                    if (
+                        speech is not None
+                        and not getattr(speech, "interrupted", False)
+                        and not speech.done()
+                        and getattr(speech, "allow_interruptions", False)
+                        and STOP_WORD.match(text)
+                    ):
+                        speech.interrupt()
+                if detector is not None and callable(getattr(detector, "observe_transcript", None)):
+                    detector.observe_transcript(text, is_final=(ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT))
+            yield ev
 
     async def llm_node(self, chat_ctx, tools, model_settings):
         """Drops prior silence-nudge replies and puts this turn's note right after the caller's line, on a copy:
@@ -174,7 +277,16 @@ class Call(Agent):
         items = chat_ctx.items
         users = [i for i, item in enumerate(items) if getattr(item, "role", None) == "user"]
         if users and not any(getattr(item, "role", None) == "system" for item in items[users[-1] + 1:]):
-            note = turn_note(items[users[-1]].text_content, f"{self.room}-{len(users)}", CFG)
+            caller_text = items[users[-1]].text_content
+            if self.laugh_budget is not None:
+                self.laugh_budget.set_turn_context(caller_text=caller_text)
+            note = turn_note(
+                caller_text,
+                f"{self.room}-{len(users)}",
+                self.cfg,
+                farewell_guard=self.farewell_guard,
+                caller_turns=len(users),
+            )
             if note:
                 if not copied:
                     chat_ctx = chat_ctx.copy()
@@ -190,15 +302,16 @@ async def entrypoint(ctx: JobContext):
     caller = await ctx.wait_for_participant()
     # the voice picked on the page rides in the caller's token (web/server.py checks it is one the voice server speaks)
     voice = caller.attributes.get("voice")
+    turn_handling = make_turn_handling(CFG)
+    laugh_budget = LaughBudget() if CFG["LAUGH_BUDGET"] else None
+    farewell_guard = FarewellGuard() if CFG["EARLY_FAREWELL_GUARD"] else None
     session = AgentSession(
         stt=make_stt(CFG),
         llm=make_llm(CFG),
         tts=make_tts({**CFG, "TTS_VOICE": voice} if voice else CFG),
-        tts_text_transforms=make_tts_transforms(CFG),
+        tts_text_transforms=make_tts_transforms(CFG, laugh_budget=laugh_budget),
         vad=ctx.proc.userdata["vad"],
-        # v1-mini: LiveKit's local end-of-turn model; without it, dev mode asks LiveKit Cloud's hosted one
-        # interruption by VAD: the default "adaptive" detector is a LiveKit Cloud service, refused without Cloud keys
-        turn_handling={"turn_detection": inference.TurnDetector(version="v1-mini"), "interruption": {"mode": "vad"}},
+        turn_handling=turn_handling,
         # the caller counts as "away" after this much quiet on both sides: that is when a silence prompt is asked for
         user_away_timeout=CFG["SILENCE_NUDGE_S"] or None,
     )
@@ -220,7 +333,18 @@ async def entrypoint(ctx: JobContext):
 
     prompt = system_prompt(caller.metadata[:MAX_PROMPT], CFG)  # the page's prompt rides in the caller's token
     log.info("prompt: %d characters (%d from the caller); voice %s", len(prompt), len(caller.metadata), voice or "default")
-    await session.start(agent=Call(ctx.room.name, prompt, said["nudge_ids"]), room=ctx.room)
+    call_agent = Call(
+        ctx.room.name,
+        prompt,
+        said["nudge_ids"],
+        turn_detector=turn_handling["turn_detection"],
+        laugh_budget=laugh_budget,
+        farewell_guard=farewell_guard,
+        streaming_stt=is_streaming_stt(CFG),
+        cfg=CFG,
+    )
+    await session.start(agent=call_agent, room=ctx.room)
+    install_background_gate(session, CFG, ctx=ctx)
     if CFG["HELLO_NOTE"]:
         session.generate_reply(instructions=HELLO)
 
