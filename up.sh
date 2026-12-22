@@ -214,7 +214,7 @@ start() {
 plan=$(MEM="$mem" GPU="$gpu" GPU_COUNT="$gpu_count" SYSTEM="$system" MACHINE="$machine" uv run python -c 'import os, shlex, shutil, sys
 from pathlib import Path
 from dotenv import load_dotenv; load_dotenv(".env")  # this folder only, never a parent folder
-from kit.helpers import _effective_gpu_count, _parse_tp, config, is_breeze_model, is_drama3_model, is_parakeet_stt, plan, platform, resolve_tts
+from kit.helpers import _effective_gpu_count, _parse_tp, config, is_breeze_model, is_drama3_model, is_local_bm_url, is_parakeet_stt, plan, platform, resolve_tts
 e = os.environ
 engine = platform(e["SYSTEM"], e["MACHINE"], e["GPU"] != "0") or ""
 mem_gb, gpu_gb, gpu_count = int(e["MEM"]) / 2**30, int(e["GPU"]) / 1024, max(0, int(e["GPU_COUNT"] or "0"))
@@ -242,15 +242,20 @@ if cfg["TTS_PROVIDER"] == "local":
     tts_kind, tts_repo, _ = resolve_tts(engine, cfg["TTS_MODEL"], tts_voice_l, mem_gb, gpu_gb, eff_gpus, tp=tp)
     tts_is_drama3 = tts_kind == "drama3"
     if tts_is_drama3:
-        tts_model_eff = tts_repo
+        tts_model_eff = exports.get("TTS_MODEL", tts_repo)
         tts_is_breeze = tts_voice_l == "mika" and (Path("serve/voices") / "mika.wav").exists()
     else:
         tts_is_breeze = tts_kind == "breeze" or is_breeze_model(cfg["TTS_MODEL"])
 print("tts_model=" + shlex.quote(tts_model_eff))
 print("tts_is_drama3=" + ("1" if tts_is_drama3 else "0"))
 print("tts_is_breeze=" + ("1" if tts_is_breeze else "0"))
+print("bm_enabled=" + ("1" if cfg["BM_ENABLED"] else "0"))
+print("bm_local=" + ("1" if (cfg["BM_ENABLED"] and is_local_bm_url(cfg["BM_URL"])) else "0"))
+print("bm_sensor=" + shlex.quote(exports.get("BM_SENSOR", cfg["BM_SENSOR"])))
+print("bm_port=" + shlex.quote(str(cfg["BM_PORT"])))
+print("bm_url=" + shlex.quote(cfg["BM_URL"]))
 for k, v in exports.items(): print("echo " + shlex.quote(f"{k}={v}") + "; export " + k + "=" + shlex.quote(v))
-for k in ("TP", "GPU_MEM", "MAX_LEN", "ADAPTER", "HOST", "DRAMA3_URL", "DRAMA3_PORT", "DRAMA3_VENV", "DRAMA3_MEM_FRACTION", "DRAMA3_EXTRA_ARGS"):
+for k in ("TP", "GPU_MEM", "MAX_LEN", "ADAPTER", "HOST", "DRAMA3_URL", "DRAMA3_PORT", "DRAMA3_VENV", "DRAMA3_MEM_FRACTION", "DRAMA3_EXTRA_ARGS", "BM_VENV", "BM_LLM_URL", "BM_LLM_MODEL", "BM_API_KEY", "SMAUG_DIR", "SMAUG_DEVICE"):
     if e.get(k): print("export " + k + "=" + shlex.quote(e[k]))')
 eval "$plan"
 
@@ -354,6 +359,21 @@ if [ $# -gt 0 ]; then
     sleep 10
   done
   echo "speech ready after $((SECONDS - t0)) s"
+fi
+
+if [ "${bm_enabled:-0}" = 1 ] && [ "${bm_local:-0}" = 1 ]; then
+  export BM_PORT="${bm_port:-8303}"
+  export BM_SENSOR="${bm_sensor:-off}"
+  export BM_URL="http://127.0.0.1:${BM_PORT}/v0/pre_steer"
+  start bm sh serve/bm.sh
+  echo "waiting for Behaviour Model v3.5.1 (BM_SENSOR=$BM_SENSOR, port $BM_PORT)"
+  t0=$SECONDS
+  until curl -sf -m 5 "http://127.0.0.1:${BM_PORT}/health" >/dev/null; do
+    kill -0 "${pids##* }" 2>/dev/null || { echo "the BM server stopped: see logs/bm.log"; exit 1; }
+    echo "  $((SECONDS - t0)) s: $(tail -c 300 logs/bm.log | tr '\r' '\n' | grep . | tail -1 | cut -c1-120)"
+    sleep 5
+  done
+  echo "BM ready after $((SECONDS - t0)) s"
 fi
 
 case "$livekit_url" in

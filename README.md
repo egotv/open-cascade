@@ -276,6 +276,18 @@ On top of it the engine adds only what a voice call needs. The text of each is i
 
 The size and goodbye notes go in as a system message right after the caller's line, for that turn only. They never stay in the history. The text of each note is in `kit/helpers.py`.
 
+## Optional Behaviour Model v3.5.1 (`BM_ENABLED=1`, Apache-2.0)
+
+`BM_ENABLED=0` is the default, so existing setups have zero extra downloads and zero extra VRAM. Setting `BM_ENABLED=1` enables optional Apache-2.0 **Behaviour Model v3.5.1** pre-reply steering (`kit/bm_client.py` + `serve/bm_server.py` + `serve/bm.sh`):
+
+- **Shared reply LLM (`0 GiB` extra LLM weights):** Local `serve/bm.sh` runs `Policy v3.5.1` against your already-running `MODEL_BASE_URL` (vLLM `:8000/v1` or MLX `:8201/v1`) and injects at most one concise ephemeral steer right after the caller's line (`users[-1] + 1`, deferring `SIZE_NOTE` on steered turns) for full KV prefix-cache reuse.
+- **Optional audio sensor (`BM_SENSOR=auto|smaug|off`):** Uses Apache-2.0 `abacusai/Smaug-Decisions` (`4B`, `17 GB` disk, `16.1 GiB` VRAM) only when VRAM headroom is verified; `BM_SENSOR=off` runs `serve/bm_server.py` with Python stdlib only (`0` extra packages, `0.0 GiB` extra VRAM).
+- **Hardware VRAM guards in `plan()`:**
+  - **1× H200 (`141 GB`) + `BM_ENABLED=1`:** Drama 3 (`130.6 GiB`) + Smaug-4B (`16.1 GiB`) would OOM (`~146.7 GiB`), and `fishaudio/drama-3-int4` stalls during prefill CUDA graph capture on `sglang-omni 0.3.0`, so `plan()` cleanly sets `BM_SENSOR=off` (`0.0 GiB` extra VRAM, `130.6 GiB` safe) whenever `fishaudio/drama-3` is active on a single H200. Hosted TTS (`~105–109 GiB`) and Breeze TTS 2 (`~113–117 GiB`) run Smaug-4B directly (`GPU_MEM=0.60`).
+  - **2× `>= 70 GB` GPUs (`TP=1`):** Full Drama 3 runs on GPU 1 while vLLM + Smaug-4B run on GPU 0.
+  - **1× `80 GB` / `48 GB` GPU or `48–64 GB` Apple Silicon Mac:** `BM_SENSOR=auto` cleanly sets `BM_SENSOR=off` (`0.0 GiB` extra VRAM); `96–256 GB` Mac Studios run `BM_SENSOR=smaug` natively on Apple Silicon MPS `bfloat16` (~83 ms p50 for 2.5 s audio, ~17 GB footprint on M5 Ultra, with automatic `preemptive_generation=False` and `BM_INLINE_WAIT_S=1.20` when sharing `:8201` MLX).
+- **Remote BM server:** Set `BM_ENABLED=1`, `BM_URL=https://your-bm-host/v0/pre_steer`, and `BM_API_KEY=<token>` to steer remotely with zero local BM footprint.
+
 ## Tests
 
 `uv run pytest -q`. They need no network and no models.

@@ -42,6 +42,7 @@ This repo's own code is Apache-2.0 (`LICENSE`). It installs, downloads or calls 
 | sglang-omni, sglang | Apache-2.0 | Runs Fish Audio Drama 3 on NVIDIA (`serve/drama3.sh`) |
 | descript-audio-codec, descript-audiotools | MIT | Audio codec dependency for Fish Audio Drama 3 on NVIDIA (`serve/drama3.sh`) |
 | Qwen3-TTS 12Hz CustomVoice 0.6B / 1.7B and the 12Hz speech tokenizer (`Qwen/...`, MLX ports `mlx-community/...`) | Apache-2.0 | The preset local voices (`TTS_VOICE=aiden`, ...) |
+| Abacus.AI Smaug-Decisions (`abacusai/Smaug-Decisions`, pinned rev `659438c0ed99ef5736cd09f01efcd476d6baab30`) | Apache-2.0 | Optional Behaviour Model v3.5.1 vocal-cue sensor (`BM_ENABLED=1` with `BM_SENSOR=smaug` or `auto` on large hardware; OFF by default) |
 | mlx-audio | MIT | Runs Qwen3-ASR and the local voice (Breeze TTS 2, Fish Audio Drama 3, or a preset) on a Mac |
 | qwen-tts | Apache-2.0 | Runs a preset voice on NVIDIA; Breeze TTS 2's code uses its audio tokenizer |
 | PyTorch | BSD-3-Clause | NVIDIA only |

@@ -12,8 +12,9 @@ from livekit.agents import (DEFAULT_API_CONNECT_OPTIONS, Agent, AgentSession, AP
 from livekit.plugins import cartesia, deepgram, elevenlabs, openai, silero
 
 from kit.background_gate import install_background_gate
-from kit.helpers import (HELLO, MAX_PROMPT, FarewellGuard, LaughBudget, TtsSanitizer, config, nudge, system_prompt,
-                         turn_note, use_drama3_stage_tags)
+from kit.bm_client import CascadeBmClient, format_ephemeral_instruction
+from kit.helpers import (BYE, GOODBYE, GOODBYE_CONFIRM, HELLO, MAX_PROMPT, FarewellGuard, LaughBudget, TtsSanitizer,
+                         config, nudge, size_note, system_prompt, turn_note, use_drama3_stage_tags)
 from kit.turn_hold import LinguisticTurnDetector
 from kit.words_pause import STOP_WORD, install_words_pause
 
@@ -83,6 +84,14 @@ def is_streaming_stt(cfg):
     return cfg.get("STT_PROVIDER") == "deepgram"
 
 
+def bm_shares_local_mlx(cfg):
+    """True when BM_ENABLED=1 shares a local mlx_lm.server (:8201), which serializes requests on one Metal queue."""
+    if not cfg.get("BM_ENABLED"):
+        return False
+    target = (cfg.get("BM_LLM_URL") or cfg.get("MODEL_BASE_URL") or "").strip().lower()
+    return target.startswith(("http://127.0.0.1:8201", "http://localhost:8201"))
+
+
 def make_stt(cfg):
     p, model, lang = cfg["STT_PROVIDER"], cfg["STT_MODEL"], cfg["STT_LANGUAGE"]
     low = lang.lower()
@@ -133,7 +142,7 @@ def make_turn_handling(cfg):
             "false_interruption_timeout": 1.5,
         },
         "preemptive_generation": {
-            "enabled": True,
+            "enabled": not bm_shares_local_mlx(cfg),
             "preemptive_tts": False,
         },
     }
@@ -213,6 +222,7 @@ class Call(Agent):
         prompt,
         nudge_ids=None,
         *,
+        bm_client=None,
         turn_detector=None,
         laugh_budget=None,
         farewell_guard=None,
@@ -222,6 +232,7 @@ class Call(Agent):
         super().__init__(instructions=prompt)
         self.room = room
         self.nudge_ids = nudge_ids if nudge_ids is not None else set()
+        self.bm_client = bm_client
         self.turn_detector = turn_detector
         self.laugh_budget = laugh_budget
         self.farewell_guard = farewell_guard
@@ -229,7 +240,8 @@ class Call(Agent):
         self.cfg = cfg if cfg is not None else CFG
 
     async def stt_node(self, audio, model_settings):
-        """Filter non-meaningful streaming barge-in noises (`WordsPause`) and feed transcripts into `LinguisticTurnDetector`."""
+        """Tap caller audio for optional BM, filter streaming barge-in noises (`WordsPause`), and feed
+        transcripts into `LinguisticTurnDetector`."""
         transcripts = (
             stt.SpeechEventType.INTERIM_TRANSCRIPT,
             stt.SpeechEventType.PREFLIGHT_TRANSCRIPT,
@@ -247,8 +259,12 @@ class Call(Agent):
             if detector is None:
                 ar = getattr(activity, "_audio_recognition", None)
                 detector = getattr(ar, "_turn_detector", None) if ar is not None else None
+        if self.bm_client is not None:
+            audio = self.bm_client.observe_stt_audio(audio)
         async for ev in Agent.default.stt_node(self, audio, model_settings):
             text = ev.alternatives[0].text if ev.type in transcripts and ev.alternatives else ""
+            if self.bm_client is not None and text and callable(getattr(self.bm_client, "observe_stt_event", None)):
+                self.bm_client.observe_stt_event(ev, is_final=(ev.type == stt.SpeechEventType.FINAL_TRANSCRIPT))
             if text:
                 if rule is not None and not rule.heard(ev):
                     continue
@@ -267,8 +283,9 @@ class Call(Agent):
             yield ev
 
     async def llm_node(self, chat_ctx, tools, model_settings):
-        """Drops prior silence-nudge replies and puts this turn's note right after the caller's line, on a copy:
-        neither change stays in the history. No note when a system message already follows the line (hello, nudge)."""
+        """Drops prior silence-nudge replies and puts this turn's note (BM steer or SIZE_NOTE/GOODBYE) right after
+        the caller's line, on a copy: neither change stays in history, and trailing-slot placement preserves KV prefix
+        caching on both vLLM and serve/mlx/mlxserve.py."""
         copied = False
         if self.nudge_ids:
             chat_ctx = chat_ctx.copy()
@@ -278,15 +295,48 @@ class Call(Agent):
         users = [i for i, item in enumerate(items) if getattr(item, "role", None) == "user"]
         if users and not any(getattr(item, "role", None) == "system" for item in items[users[-1] + 1:]):
             caller_text = items[users[-1]].text_content
-            if self.laugh_budget is not None:
-                self.laugh_budget.set_turn_context(caller_text=caller_text)
-            note = turn_note(
-                caller_text,
-                f"{self.room}-{len(users)}",
-                self.cfg,
-                farewell_guard=self.farewell_guard,
-                caller_turns=len(users),
-            )
+            note = None
+            goodbye_verdict = None
+            if self.cfg["GOODBYE_NOTE"]:
+                if self.farewell_guard is not None and self.cfg.get("EARLY_FAREWELL_GUARD", True):
+                    goodbye_verdict = self.farewell_guard.evaluate(caller_text or "", caller_turns=len(users))
+                elif BYE.search(caller_text or ""):
+                    goodbye_verdict = "allow"
+
+            if goodbye_verdict == "allow":
+                note = GOODBYE
+                if self.laugh_budget is not None:
+                    self.laugh_budget.set_turn_context(caller_text=caller_text, closing_or_procedural=True)
+            elif goodbye_verdict == "confirm":
+                note = GOODBYE_CONFIRM
+                if self.laugh_budget is not None:
+                    self.laugh_budget.set_turn_context(caller_text=caller_text, closing_or_procedural=True)
+            elif self.bm_client is not None:
+                self.bm_client.speculate_from_ctx(chat_ctx, allow_supersede=True)
+                outcome, rec = await self.bm_client.resolve_turn_steer(chat_ctx)
+                if self.laugh_budget is not None:
+                    self.laugh_budget.set_turn_context(
+                        caller_text=caller_text,
+                        move=outcome.move,
+                        top_tone=outcome.top_tone,
+                        friction_override=outcome.friction_override,
+                    )
+                if outcome.steer is not None:
+                    note = format_ephemeral_instruction(outcome.steer)  # defers SIZE_NOTE on steered turns
+                elif self.cfg["SIZE_NOTE"]:
+                    note = size_note(caller_text, f"{self.room}-{len(users)}")
+                self.bm_client.log_turn(rec)
+            else:
+                if self.laugh_budget is not None:
+                    self.laugh_budget.set_turn_context(caller_text=caller_text)
+                note = turn_note(
+                    caller_text,
+                    f"{self.room}-{len(users)}",
+                    self.cfg,
+                    farewell_guard=self.farewell_guard,
+                    caller_turns=len(users),
+                )
+
             if note:
                 if not copied:
                     chat_ctx = chat_ctx.copy()
@@ -305,6 +355,16 @@ async def entrypoint(ctx: JobContext):
     turn_handling = make_turn_handling(CFG)
     laugh_budget = LaughBudget() if CFG["LAUGH_BUDGET"] else None
     farewell_guard = FarewellGuard() if CFG["EARLY_FAREWELL_GUARD"] else None
+    bm_client = CascadeBmClient.from_config(
+        ctx.room.name,
+        CFG,
+        shares_local_mlx=bm_shares_local_mlx(CFG),
+        inline_wait_explicit=bool((os.environ.get("BM_INLINE_WAIT_S") or "").strip()),
+    )
+    if bm_client is not None:
+        bm_client.warmup()
+        ctx.add_shutdown_callback(bm_client.aclose)
+
     session = AgentSession(
         stt=make_stt(CFG),
         llm=make_llm(CFG),
@@ -316,12 +376,37 @@ async def entrypoint(ctx: JobContext):
         user_away_timeout=CFG["SILENCE_NUDGE_S"] or None,
     )
     said = {"n": 0, "heard": False, "nudge_ids": set()}
+    prompt = system_prompt(caller.metadata[:MAX_PROMPT], CFG)  # the page's prompt rides in the caller's token
+    log.info("prompt: %d characters (%d from the caller); voice %s", len(prompt), len(caller.metadata), voice or "default")
+    call_agent = Call(
+        ctx.room.name,
+        prompt,
+        said["nudge_ids"],
+        bm_client=bm_client,
+        turn_detector=turn_handling["turn_detection"],
+        laugh_budget=laugh_budget,
+        farewell_guard=farewell_guard,
+        streaming_stt=is_streaming_stt(CFG),
+        cfg=CFG,
+    )
 
     @session.on("user_input_transcribed")
     def _on_transcript(ev):
-        if getattr(ev, "is_final", False) and (getattr(ev, "transcript", "") or "").strip():
+        text = (getattr(ev, "transcript", "") or "").strip()
+        is_final = bool(getattr(ev, "is_final", False))
+        if is_final and text:
             said["heard"] = True
             said["n"] = 0
+        if bm_client is not None and text:
+            if is_final:
+                bm_client.speculate_transcript(text, base_ctx=getattr(call_agent, "chat_ctx", None))
+            else:
+                bm_client.speculate_interim(text, base_ctx=getattr(call_agent, "chat_ctx", None))
+
+    @session.on("agent_state_changed")
+    def _on_agent_state(ev):
+        if bm_client is not None:
+            bm_client.on_agent_state_changed(getattr(ev, "old_state", None), getattr(ev, "new_state", None))
 
     @session.on("user_state_changed")
     def _on_user(ev):
@@ -331,18 +416,6 @@ async def entrypoint(ctx: JobContext):
             # 1 s after the goodbye has played, so its tail reaches the caller; deleting the room ends the call on the page too
             nudge(session, said, log, hang_up=lambda: asyncio.get_running_loop().call_later(1.0, ctx.delete_room))
 
-    prompt = system_prompt(caller.metadata[:MAX_PROMPT], CFG)  # the page's prompt rides in the caller's token
-    log.info("prompt: %d characters (%d from the caller); voice %s", len(prompt), len(caller.metadata), voice or "default")
-    call_agent = Call(
-        ctx.room.name,
-        prompt,
-        said["nudge_ids"],
-        turn_detector=turn_handling["turn_detection"],
-        laugh_budget=laugh_budget,
-        farewell_guard=farewell_guard,
-        streaming_stt=is_streaming_stt(CFG),
-        cfg=CFG,
-    )
     await session.start(agent=call_agent, room=ctx.room)
     install_background_gate(session, CFG, ctx=ctx)
     if CFG["HELLO_NOTE"]:
