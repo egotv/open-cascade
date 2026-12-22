@@ -846,16 +846,18 @@ DEFAULTS = {
     "TURN_HOLD": "1", "TURN_HOLD_MIN_S": "0.55", "TURN_HOLD_MAX_S": "1.50", "TURN_HOLD_THRESHOLD": "0.055",
     "BACKGROUND_GATE": "1", "BACKGROUND_GATE_MARGIN_DB": "6", "BACKGROUND_GATE_LISTEN_MARGIN_DB": "14",
     "WORDS_PAUSE": "1", "LAUGH_BUDGET": "1", "EARLY_FAREWELL_GUARD": "1",
+    "BM_ENABLED": "0", "BM_URL": "", "BM_API_KEY": "", "BM_SENSOR": "auto",
+    "BM_LLM_URL": "", "BM_LLM_MODEL": "", "BM_TIMEOUT_S": "0.90", "BM_INLINE_WAIT_S": "0.45", "BM_PORT": "8303",
 }
 CHOICES = {"STT_PROVIDER": ("local", "deepgram", "openai", "openai-compatible"),
            "TTS_PROVIDER": ("local", "cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form"),
-           "TTS_STAGE_TAGS": ("", "0", "1")}
+           "TTS_STAGE_TAGS": ("", "0", "1"), "BM_SENSOR": ("auto", "smaug", "off")}
 # serve/speech.py, which ./up.sh starts for STT_PROVIDER=local or TTS_PROVIDER=local (a blank *_BASE_URL means these)
 LOCAL_URL = {"STT": "http://127.0.0.1:8301/v1", "TTS": "http://127.0.0.1:8301"}
 KEYS = {"deepgram": "DEEPGRAM_API_KEY", "openai": "OPENAI_API_KEY", "cartesia": "CARTESIA_API_KEY",
         "elevenlabs": "ELEVEN_API_KEY"}
 FLAGS = ("SPEECH_SECTION", "SIZE_NOTE", "HELLO_NOTE", "GOODBYE_NOTE",
-         "TURN_HOLD", "BACKGROUND_GATE", "WORDS_PAUSE", "LAUGH_BUDGET", "EARLY_FAREWELL_GUARD")
+         "TURN_HOLD", "BACKGROUND_GATE", "WORDS_PAUSE", "LAUGH_BUDGET", "EARLY_FAREWELL_GUARD", "BM_ENABLED")
 
 
 def config(env):
@@ -913,6 +915,21 @@ def config(env):
         raise ValueError(
             f"TURN_HOLD_MAX_S={cfg['TURN_HOLD_MAX_S']} must be >= TURN_HOLD_MIN_S={cfg['TURN_HOLD_MIN_S']}"
         )
+    for name, lo, hi in (("BM_TIMEOUT_S", 0.05, 10.0), ("BM_INLINE_WAIT_S", 0.05, 10.0)):
+        try:
+            val = float(cfg[name])
+        except ValueError:
+            raise ValueError(f"{name}={cfg[name]!r}: must be a number between {lo} and {hi}") from None
+        if not (lo <= val <= hi):
+            raise ValueError(f"{name}={val}: must be between {lo} and {hi}")
+        cfg[name] = val
+    try:
+        bm_port = int(cfg["BM_PORT"])
+    except ValueError:
+        raise ValueError(f"BM_PORT={cfg['BM_PORT']!r}: must be an integer between 1 and 65535") from None
+    if not (1 <= bm_port <= 65535):
+        raise ValueError(f"BM_PORT={bm_port}: must be between 1 and 65535")
+    cfg["BM_PORT"] = bm_port
     return cfg
 
 
@@ -1034,7 +1051,185 @@ TTS_KNOWN_GB = {
 }
 ENVS_GB = {"mlx": 1, "cuda": 10}  # rough size of the Python environments uv makes on first run (vLLM, PyTorch), not measured
 DRAMA3_CUDA_ENV_GB = 6  # extra sglang-omni + sglang venv footprint on NVIDIA when Drama 3 is selected
+SMAUG_REPO = ("abacusai/Smaug-Decisions", 17.0)  # Apache-2.0 optional BM v3.5.1 audio sensor (16.1 GiB VRAM)
+BM_ENV_GB = 4  # cached BM sensor venv footprint when BM_SENSOR=smaug
 LOCAL_MODEL_URLS = ("", "http://127.0.0.1:8000/v1", "http://127.0.0.1:8201/v1")
+
+
+def is_local_bm_url(url):
+    """True when BM_URL is blank or points at local loopback (so ./up.sh launches serve/bm.sh)."""
+    raw = (url or "").strip().lower()
+    if not raw:
+        return True
+    return raw.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
+
+
+def resolve_bm_sensor(
+    cfg,
+    engine,
+    mem_gb,
+    gpu_gb,
+    gpu_count,
+    tp,
+    tts_kind,
+    tts_repo,
+    tts_explicit,
+    local_model,
+    gpu_stt=False,
+    model_key=None,
+    model_explicit=False,
+):
+    """Resolve local BM v3.5.1 sensor mode ('smaug'|'off') and safe hardware adjustments.
+
+    Returns `(sensor_mode, overrides_dict, info_lines, stop_reason)`.
+    Prevents 1x H200 OOM when combining Drama 3 (~130.6 GiB) + Smaug-4B (16.1 GiB) = ~146.7 GiB
+    by automatically selecting `BM_SENSOR=off` when `TTS_MODEL` picks `fishaudio/drama-3`
+    (since `fishaudio/drama-3-int4` stalls during prefill CUDA graph capture on `sglang-omni 0.3.0`),
+    and auto-disables Smaug on 48 GB / 64 GB Macs and <= 80 GB single NVIDIA GPUs.
+    """
+    req = cfg["BM_SENSOR"]
+    lines = []
+    overrides = {}
+    if req == "off":
+        lines.append("bm: Policy v3.5.1 text-only mode (BM_SENSOR=off, 0.0 GiB extra VRAM).")
+        return "off", overrides, lines, None
+
+    if engine == "mlx":
+        if not local_model:
+            need = 64 if tts_kind == "drama3" else 36
+            if mem_gb >= need:
+                lines.append("bm: Policy v3.5.1 + Smaug-Decisions audio sensor on Apple Silicon MPS.")
+                return "smaug", overrides, lines, None
+            if req == "smaug":
+                return None, {}, lines, (
+                    f"{mem_gb:.0f} GB of memory: too little for Smaug-Decisions audio sensor (~16 GB) "
+                    f"(needs at least {need} GB). Set BM_SENSOR=off for text-only Policy v3.5.1."
+                )
+            lines.append(f"bm: {mem_gb:.0f} GB Mac auto-set BM_SENSOR=off (text-only Policy v3.5.1, 0.0 GB extra).")
+            return "off", overrides, lines, None
+
+        if mem_gb < 64:
+            if req == "smaug":
+                return None, {}, lines, (
+                    f"{mem_gb:.0f} GB of memory: too little for Smaug-Decisions (~16 GB) beside the local 31B model "
+                    "(macOS GPU limit is ~75% of RAM). Set BM_SENSOR=off for text-only Policy v3.5.1 (0.0 GB extra)."
+                )
+            lines.append(f"bm: {mem_gb:.0f} GB Mac auto-set BM_SENSOR=off (text-only Policy v3.5.1, 0.0 GB extra).")
+            return "off", overrides, lines, None
+
+        if mem_gb < 96:
+            if req == "auto":
+                lines.append(
+                    f"bm: {mem_gb:.0f} GB Mac auto-set BM_SENSOR=off (tight GPU headroom; set BM_SENSOR=smaug with "
+                    "mlx-4bit + Breeze/hosted speech to opt in)."
+                )
+                return "off", overrides, lines, None
+            # Explicit BM_SENSOR=smaug on 64 GB Mac: fits only with mlx-4bit and non-Drama3 speech
+            if tts_kind == "drama3":
+                return None, {}, lines, (
+                    f"{mem_gb:.0f} GB of memory: Smaug-Decisions (~16 GB) cannot run alongside Fish Audio Drama 3 "
+                    "and the local 31B model (needs >= 96 GB). Set BM_SENSOR=off or TTS_MODEL=breeze."
+                )
+            if model_explicit and model_key == "mlx-6bit":
+                return None, {}, lines, (
+                    f"{mem_gb:.0f} GB of memory: mlx-6bit (~30 GB) + Smaug-Decisions (~16 GB) exceeds the ~48 GB "
+                    "macOS GPU cap. Set MODEL_WEIGHTS=ego-ai/Gemma-4-31B-Persona-Voice-mlx-4bit or BM_SENSOR=off."
+                )
+            if not model_explicit and model_key == "mlx-6bit":
+                overrides["model_key"] = "mlx-4bit"
+            lines.append("bm: Policy v3.5.1 + Smaug-Decisions audio sensor (explicit BM_SENSOR=smaug with mlx-4bit).")
+            return "smaug", overrides, lines, None
+
+        # >= 96 GB Mac Studio
+        if mem_gb < 128 and tts_kind == "drama3" and not model_explicit and model_key == "mlx-6bit":
+            overrides["model_key"] = "mlx-4bit"
+            lines.append(
+                "bm: 96 GB Mac with Drama 3 + Smaug-Decisions selected mlx-4bit (~62-65 GB peak under ~72 GB GPU cap)."
+            )
+        else:
+            lines.append("bm: Policy v3.5.1 + Smaug-Decisions audio sensor (Apache-2.0).")
+        return "smaug", overrides, lines, None
+
+    if engine == "cuda":
+        drama3_on_spare_gpu = tts_kind == "drama3" and gpu_count >= 2 and tp < gpu_count
+        if not local_model:
+            need = 70 if (tts_kind == "drama3" and not drama3_on_spare_gpu) else 22
+            if gpu_gb >= need:
+                lines.append("bm: Policy v3.5.1 + Smaug-Decisions audio sensor (16.1 GiB VRAM).")
+                return "smaug", overrides, lines, None
+            if req == "smaug":
+                return None, {}, lines, (
+                    f"GPU with {gpu_gb:.0f} GB: too little for Smaug-Decisions (16.1 GiB VRAM; needs >= {need} GB). "
+                    "Set BM_SENSOR=off for text-only Policy v3.5.1."
+                )
+            lines.append(f"bm: GPU with {gpu_gb:.0f} GB auto-set BM_SENSOR=off (text-only Policy v3.5.1).")
+            return "off", overrides, lines, None
+
+        # Multi-GPU with spare >= 70 GB GPU (Drama 3 on GPU 1, vLLM + Smaug on GPU 0)
+        if gpu_count >= 2 and tp < gpu_count and gpu_gb >= 70:
+            lines.append("bm: Policy v3.5.1 + Smaug-Decisions audio sensor (16.1 GiB VRAM, multi-GPU layout).")
+            return "smaug", overrides, lines, None
+
+        # Single 141 GB H200 (gpu_gb >= 135)
+        if gpu_gb >= 135:
+            if tts_kind == "drama3":
+                is_int4 = "int4" in (tts_repo or "").lower()
+                if is_int4:
+                    overrides["GPU_MEM"] = "0.42"
+                    overrides["DRAMA3_MEM_FRACTION"] = "0.28"
+                    lines.append("bm: Policy v3.5.1 + Smaug-Decisions (16.1 GiB) with Drama 3 int4 (~116-127 GiB peak).")
+                    return "smaug", overrides, lines, None
+                # Single-H200 OOM guard: verified fishaudio/drama-3 (~130.6 GiB) + Smaug-4B (16.1 GiB) = ~146.7 GiB OOM,
+                # and fishaudio/drama-3-int4 stalls during prefill CUDA graph capture on sglang-omni 0.3.0.
+                # Cleanly auto-fallback to BM_SENSOR=off (0.0 GiB extra VRAM) when BM_SENSOR=auto.
+                if req == "auto":
+                    lines.append(
+                        "bm: single-H200 VRAM guard auto-set BM_SENSOR=off (0.0 GiB extra) because "
+                        "fishaudio/drama-3 (~130.6 GiB) + Smaug-Decisions (16.1 GiB) would OOM (~146.7 GiB); "
+                        "set TTS_MODEL=breeze or hosted TTS (or use 2 GPUs) to enable Smaug-Decisions."
+                    )
+                    return "off", overrides, lines, None
+                return None, {}, lines, (
+                    "Single-H200 VRAM guard: fishaudio/drama-3 (~130.6 GiB with vLLM + Qwen3-ASR) plus "
+                    "Smaug-Decisions (16.1 GiB) peaks at ~146.7 GiB (OOM on 141 GB). "
+                    "Set TTS_MODEL=breeze (or hosted TTS / 2 GPUs) to run Smaug-Decisions, or set BM_SENSOR=off."
+                )
+            overrides["GPU_MEM"] = "0.60"
+            lines.append("bm: Policy v3.5.1 + Smaug-Decisions audio sensor (16.1 GiB VRAM, GPU_MEM=0.60).")
+            return "smaug", overrides, lines, None
+
+        # Single 80 GB GPU (70 <= gpu_gb < 135)
+        if gpu_gb >= 70:
+            if req == "auto":
+                lines.append(
+                    f"bm: single {gpu_gb:.0f} GB GPU auto-set BM_SENSOR=off (0.0 GiB extra VRAM; "
+                    "set BM_SENSOR=smaug with hosted speech or STT_MODEL=parakeet to opt in)."
+                )
+                return "off", overrides, lines, None
+            if tts_kind == "drama3" or (gpu_stt and tts_kind is not None):
+                return None, {}, lines, (
+                    f"GPU with {gpu_gb:.0f} GB: too tight for Smaug-Decisions (16.1 GiB) alongside vLLM + "
+                    "local GPU STT + local TTS. Set STT_MODEL=parakeet (CPU) or hosted speech, or set BM_SENSOR=off."
+                )
+            overrides["GPU_MEM"] = "0.65"
+            lines.append("bm: Policy v3.5.1 + Smaug-Decisions audio sensor (16.1 GiB VRAM, GPU_MEM=0.65).")
+            return "smaug", overrides, lines, None
+
+        # <= 48 GB GPU with local 31B model
+        if req == "smaug":
+            return None, {}, lines, (
+                f"GPU with {gpu_gb:.0f} GB: too little VRAM for Smaug-Decisions (16.1 GiB) beside the local 31B model. "
+                "Set BM_SENSOR=off for text-only Policy v3.5.1 (0.0 GiB extra VRAM)."
+            )
+        lines.append(f"bm: GPU with {gpu_gb:.0f} GB auto-set BM_SENSOR=off (text-only Policy v3.5.1, 0.0 GiB extra).")
+        return "off", overrides, lines, None
+
+    # No local GPU / Apple Silicon (hosted model + local text-only BM)
+    if req == "smaug":
+        lines.append("bm: Policy v3.5.1 + Smaug-Decisions on CPU (slow; BM_SENSOR=off recommended without GPU).")
+        return "smaug", overrides, lines, None
+    lines.append("bm: no local GPU detected; auto-set BM_SENSOR=off (text-only Policy v3.5.1).")
+    return "off", overrides, lines, None
 
 
 def is_parakeet_stt(model):
@@ -1238,10 +1433,13 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached, gpu_count=1):
     drama3_on_spare_gpu = engine == "cuda" and tts_kind == "drama3" and eff_gpus >= 2 and tp < eff_gpus
     # When Drama 3 runs on its own spare GPU (e.g. 2x48 GB or 2x80 GB), vLLM's GPU does not hold local TTS
     tts_on_model_gpu = tts and not drama3_on_spare_gpu
+    gpu_stt = stt and not is_parakeet_stt(cfg["STT_MODEL"])
+    picked_model_key = None
+    model_explicit = bool(weights)
     if local_model:
-        gpu_stt = stt and not is_parakeet_stt(cfg["STT_MODEL"])
         if weights:
             known_key = KNOWN_BUILD_BY_REPO.get(weights)
+            picked_model_key = known_key
             if known_key:
                 why = _check_known_build(known_key, engine, mem_gb, gpu_gb, stt or tts_on_model_gpu, gpu_stt=gpu_stt, local_tts=tts_on_model_gpu)
                 if why:
@@ -1251,11 +1449,51 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached, gpu_count=1):
             key, why, exports = pick_weights(engine, mem_gb, gpu_gb, stt or tts_on_model_gpu, gpu_stt=gpu_stt, local_tts=tts_on_model_gpu)
             if not key:
                 return None, lines, {}, why
+            picked_model_key = key
             weights = BUILDS[key][0]
             exports = {k: v for k, v in exports.items() if not env.get(k)}
             lines.append(f"model: {weights}. {why}. MODEL_WEIGHTS in .env picks another.")
-        if not os.path.isdir(weights):
-            get.append((weights, {w: gb for w, gb in BUILDS.values()}.get(weights)))
+
+    bm_local = bool(cfg["BM_ENABLED"]) and is_local_bm_url(cfg["BM_URL"])
+    bm_sensor = "off"
+    bm_overrides = {}
+    if cfg["BM_ENABLED"]:
+        if bm_local:
+            bm_sensor, bm_overrides, bm_lines, bm_stop = resolve_bm_sensor(
+                cfg,
+                engine,
+                mem_gb,
+                gpu_gb,
+                eff_gpus,
+                tp,
+                tts_kind,
+                tts_repo,
+                bool(cfg["TTS_MODEL"]),
+                local_model,
+                gpu_stt=gpu_stt,
+                model_key=picked_model_key,
+                model_explicit=model_explicit,
+            )
+            if bm_stop:
+                return None, lines, {}, bm_stop
+            if bm_overrides.get("model_key") and local_model and not model_explicit:
+                alt_key = bm_overrides["model_key"]
+                weights = BUILDS[alt_key][0]
+                lines[-1] = f"model: {weights} (adjusted for BM audio sensor headroom). MODEL_WEIGHTS in .env picks another."
+            if bm_overrides.get("tts_repo") and tts:
+                tts_repo = bm_overrides["tts_repo"]
+                tts_gb = bm_overrides.get("tts_gb", tts_gb)
+                exports["TTS_MODEL"] = tts_repo
+            exports["BM_SENSOR"] = bm_sensor
+            for k in ("GPU_MEM", "DRAMA3_MEM_FRACTION"):
+                if k in bm_overrides and not (env.get(k) or "").strip():
+                    exports[k] = bm_overrides[k]
+            lines.extend(bm_lines)
+        else:
+            lines.append(f"bm: remote endpoint {cfg['BM_URL']}")
+
+    if local_model and not os.path.isdir(weights):
+        get.append((weights, {w: gb for w, gb in BUILDS.values()}.get(weights)))
     if stt:
         repo = stt_repo(engine, cfg["STT_MODEL"])
         if repo:
@@ -1273,14 +1511,22 @@ def plan(env, engine, mem_gb, gpu_gb, free_gb, cached, gpu_count=1):
             # Co-locating vLLM + Drama 3 on a single H200 (141 GB) requires sharing GPU VRAM cleanly
             if engine == "cuda" and local_model and not drama3_on_spare_gpu:
                 if not (env.get("GPU_MEM") or "").strip():
-                    exports["GPU_MEM"] = "0.42"
+                    exports.setdefault("GPU_MEM", "0.42")
                 if not (env.get("DRAMA3_MEM_FRACTION") or "").strip():
-                    exports["DRAMA3_MEM_FRACTION"] = "0.28" if "int4" in tts_repo.lower() else "0.40"
+                    exports.setdefault("DRAMA3_MEM_FRACTION", "0.28" if "int4" in tts_repo.lower() else "0.40")
         if not os.path.isdir(tts_repo):
             get.append((tts_repo, tts_gb))
+    if bm_local and bm_sensor == "smaug":
+        smaug_custom = (env.get("SMAUG_DIR") or "").strip()
+        if not (smaug_custom and os.path.isdir(smaug_custom)):
+            get.append(SMAUG_REPO)
     get = [(repo, gb) for repo, gb in get if not cached(repo)]
     if get:
-        env_gb = ENVS_GB.get(engine, 0) + (DRAMA3_CUDA_ENV_GB if engine == "cuda" and tts_kind == "drama3" else 0)
+        env_gb = (
+            ENVS_GB.get(engine, 0)
+            + (DRAMA3_CUDA_ENV_GB if engine == "cuda" and tts_kind == "drama3" else 0)
+            + (BM_ENV_GB if bm_local and bm_sensor == "smaug" else 0)
+        )
         need = sum(gb or 0 for _, gb in get) + env_gb
         lines.append("first start downloads: " + ", ".join(f"{r} ({gb} GB)" if gb else f"{r} (size not known here)" for r, gb in get)
                      + f", plus about {env_gb} GB of Python packages: about {need:.0f} GB. Free on disk: {free_gb:.0f} GB.")

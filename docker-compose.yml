@@ -23,6 +23,10 @@ services:
       MODEL_BASE_URL: ${MODEL_BASE_URL:-http://model:8000/v1}
       STT_BASE_URL: ${STT_BASE_URL:-http://speech:8301/v1}
       TTS_BASE_URL: ${TTS_BASE_URL:-http://speech:8301}
+      BM_ENABLED: ${BM_ENABLED:-0}
+      BM_URL: ${BM_URL:-http://bm:8303/v0/pre_steer}
+      BM_API_KEY: ${BM_API_KEY:-open-cascade-local}
+      BM_SENSOR: ${BM_SENSOR:-auto}
     # a model server on this machine is http://host.docker.internal:<port>/v1 from inside the container
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on: [livekit]
@@ -92,6 +96,31 @@ services:
       DRAMA3_EXTRA_ARGS: ${DRAMA3_EXTRA_ARGS:-}
     ipc: host
     volumes: ["cache:/root/.cache", "./serve/voices:/app/serve/voices"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+  # optional Apache-2.0 Behaviour Model v3.5.1 pre-steer server (port 8303): runs only when BM_ENABLED=1
+  bm:
+    profiles: [nvidia]
+    image: open-cascade
+    command:
+      - sh
+      - -c
+      - >-
+        bm_on=$$(printf '%s' "$$BM_ENABLED" | tr -d '[:space:]');
+        [ "$${bm_on:-0}" = 1 ] || { echo "BM_ENABLED!=1; bm service not needed"; exit 0; };
+        exec sh serve/bm.sh
+    environment:
+      BM_HOST: 0.0.0.0
+      BM_PORT: ${BM_PORT:-8303}
+      BM_ENABLED: ${BM_ENABLED:-0}
+      BM_SENSOR: ${BM_SENSOR:-off}
+      BM_KEY: ${BM_API_KEY:-open-cascade-local}
+      BM_LLM_URL: ${BM_LLM_URL:-http://model:8000/v1}
+      BM_LLM_MODEL: ${BM_LLM_MODEL:-call}
+      MODEL_API_KEY: ${MODEL_API_KEY:-none}
+    volumes: ["cache:/root/.cache"]
     deploy:
       resources:
         reservations:
