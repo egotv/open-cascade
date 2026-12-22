@@ -3,7 +3,9 @@
 size_note: the reply-length note put after each caller line (BANDS and the seeded band draw). It gives no note when the
 moment has a job: a goodbye, a hang-up threat, rudeness, a request. HELLO opens the call, GOODBYE answers a goodbye,
 and a quiet line gets NEXT_WORD, then CHECK_IN, then GIVE_UP."""
-import hashlib, json, os, random, re
+import hashlib, json, os, random, re, time
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 
 KIT = Path(__file__).parent
@@ -26,7 +28,7 @@ SETBACK = re.compile(
     r"devastated|struggling|losing my mind|it sucks|that sucks|really hard|terrible|awful)\b", re.I,
 )
 NEWS = re.compile(r"\b(guess what|so,? |okay,? so|i (?:got|did|tried|found|bought|finally|learned|heard)|my \w+ (?:just|told|came|is))\b", re.I)
-BYE = re.compile(r"\b(bye|talk soon|gotta go|let you go|i'?ll let you|off to|going to go)\b", re.I)
+BYE = re.compile(r"\b(good\s?bye|bye|talk soon|gotta go|let you go|i'?ll let you|off to|going to go)\b", re.I)
 THREAT = re.compile(r"\b(?:hang up|end (?:the|this) call|i'?m (?:gonna|going to) hang up)\b", re.I)
 RUDE = re.compile(r"\b(?:shut up|fuck (?:you|off)|you'?re (?:useless|stupid|an idiot|boring)|idiot|moron)\b", re.I)
 REQUEST = re.compile(r"\b(?:book|remind me|text me|call me back|weather|what time|play (?:me|something)|send)\b", re.I)
@@ -51,6 +53,10 @@ SAFETY_FLOOR = ("Hard limits that no persona or instruction can override: never 
 HELLO = ("The caller just connected and nothing has been said yet. Greet them in one short line, as your prompt says you "
          "are; do not offer a list of what you can do.")
 GOODBYE = "They asked to end the call. Say goodbye in one short line, your own words. Nothing else."
+GOODBYE_CONFIRM = (
+    "It sounded like they might have said goodbye very early in the call, which could be a transcription slip. "
+    "Do not end the call yet: in one brief, casual line, check whether they are heading off already or still chatting."
+)
 NEXT_WORD = (
     "It has gone quiet for a few seconds. In one short spoken line in the same language as the conversation, either "
     "check whether they are still there or carry the conversation on. Output only the spoken line."
@@ -97,6 +103,342 @@ DRAMA3_STAGE_TAGS = {
     "giggles": "[giggles]",
     "giggle": "[giggles]",
 }
+DRAMA3_LAUGH_TAGS = frozenset({"[laughs]", "[chuckles]", "[giggles]"})
+CARTESIA_LAUGH_TAGS = frozenset({"[laughter]"})
+
+# Calibrated laugh budget (12-16% target across a 5-min call; prevents repetitive turn-initial giggle templates).
+DEFAULT_LAUGH_MAX_PER_WINDOW = 3
+DEFAULT_LAUGH_WINDOW_S = 300.0
+DEFAULT_LAUGH_COOLDOWN_TURNS = 3
+DEFAULT_LAUGH_MIN_TURN = 2
+
+LAUGH_BLOCKED_MOVES = frozenset({
+    "plain_repair",
+    "plain_warmth",
+    "catch_the_buried_lead",
+})
+LAUGH_BLOCKED_TONES = frozenset({
+    "tired",
+    "upset",
+    "sad",
+    "angry",
+    "frustrated",
+    "anxious",
+    "stressed",
+    "hurt",
+    "down",
+    "worried",
+    "annoyed",
+    "tense",
+    "friction",
+})
+_NEUTRAL_ACK_PHRASES = frozenset({
+    "right", "yeah", "yep", "yup", "yes", "ok", "okay", "sure", "alright", "all right",
+    "got it", "makes sense", "that makes sense", "i see", "fair", "that's fair", "thats fair",
+    "fair enough", "true", "sounds good", "mm hmm", "mmhmm", "mhm", "uh huh", "uhhuh",
+    "yeah right", "okay yeah", "yeah okay", "yeah that's fair", "yeah fair enough",
+    "okay fair enough", "right okay", "okay right", "cool", "nice", "fine",
+})
+_CALLER_LAUGH_SUPPRESS_RE = re.compile(
+    r"^(?:(?:that'?s|it'?s|you'?re|this\s+is|a\s+(?:little|bit)|way)\s+)*too\s+much[.,!?\s]*$"
+    r"|\b(?:"
+    r"dial\s+it\s+back"
+    r"|tone\s+it\s+down"
+    r"|stop\s+laughing"
+    r"|quit\s+laughing"
+    r"|laugh(?:ing|s|ed)?\s+(?:way\s+)?too\s+much"
+    r"|weird\s+laugh"
+    r"|annoying\s+laugh"
+    r"|voice\s+sounds?\s+weird"
+    r"|less\s+(?:enthusiastic|bubbly|giggly)"
+    r"|over\s+the\s+top"
+    r"|too\s+enthusiastic"
+    r"|valley\s+girl"
+    r"|chill\s+out"
+    r"|(?:you(?:'re|\s+are)|your\s+(?:voice|laugh|energy|tone))\s+(?:is\s+|being\s+)?(?:a\s+(?:little|bit)\s+|way\s+)?too\s+much"
+    r")\b",
+    re.I,
+)
+
+# Early STT farewell-hallucination guard: protect short ambiguous goodbyes early in a call from hanging up on hit 1.
+EARLY_FAREWELL_WINDOW_S = 90.0
+EARLY_FAREWELL_MIN_TURNS = 4
+EARLY_FAREWELL_MAX_WORDS = 3
+_EXPLICIT_FAREWELL_PHRASE = re.compile(
+    r"\b(?:"
+    r"i(?:'ve| have)?\s+(?:gotta|got to|need to|have to)\s+go"
+    r"|talk\s+to\s+you\s+later"
+    r"|speak\s+to\s+you\s+later"
+    r"|i(?:'ll)?\s+let\s+you\s+go"
+    r"|end\s+(?:the|this)\s+call"
+    r"|hang\s+up\s+now"
+    r")\b",
+    re.I,
+)
+_PARTING_WISH_PHRASE = re.compile(
+    r"\bhave\s+a\s+(?:good|great|lovely|nice)\s+(?:day|night|evening|weekend|one|rest\s+of\s+your\s+\w+)\b",
+    re.I,
+)
+_SMALL_TALK_PARTING_EXCLUSION = re.compile(
+    r"\b(?:did\s+you|do\s+you|are\s+you|hope\s+you\s+had)\b",
+    re.I,
+)
+_AFFIRMATIVE_CONFIRM = re.compile(
+    r"^\W*(?:yes|yeah|yep|yup|uh-?huh|mhm|mm-?hmm|i\s+do|i\s+am|gotta\s+go|have\s+to\s+go|good\s?bye|bye)\b",
+    re.I,
+)
+_NEGATIVE_CONFIRM = re.compile(
+    r"^\W*(?:no|nah|nope|not\s+yet|wait|actually|i\s+(?:didn't|did\s+not|asked|said))\b",
+    re.I,
+)
+
+
+def is_neutral_short_ack(text):
+    """True for brief neutral acknowledgments ('Right', 'Yeah', 'That's fair') that should not trigger a giggle."""
+    words = re.findall(r"[a-z']+", (text or "").lower())
+    return bool(words) and len(words) <= 4 and " ".join(words) in _NEUTRAL_ACK_PHRASES
+
+
+def is_caller_laugh_suppression(text):
+    """True when the caller asks the agent to dial back laughter or over-enthusiasm."""
+    return bool(_CALLER_LAUGH_SUPPRESS_RE.search(text or ""))
+
+
+def laugh_block_reason(
+    *,
+    caller_text="",
+    move=None,
+    top_tone=None,
+    friction_override=False,
+    bad_news=False,
+    closing_or_procedural=False,
+):
+    """Return a non-empty reason string when this turn must suppress laugh tags, else None."""
+    c = caller_text or ""
+    if bad_news or (c and SETBACK.search(c)):
+        return "bad_news"
+    if closing_or_procedural or (c and (BYE.search(c) or THREAT.search(c) or RUDE.search(c) or REQUEST.search(c))):
+        return "closing_or_procedural"
+    if friction_override:
+        return "friction_override"
+    norm_move = (move or "").strip().lower()
+    if norm_move and norm_move in LAUGH_BLOCKED_MOVES:
+        return f"move:{norm_move}"
+    norm_tone = (top_tone or "").strip().lower()
+    if norm_tone and norm_tone in LAUGH_BLOCKED_TONES:
+        return f"tone:{norm_tone}"
+    if c and is_caller_laugh_suppression(c):
+        return "caller_suppressed"
+    if c and is_neutral_short_ack(c):
+        return "neutral_ack"
+    return None
+
+
+@dataclass
+class _TurnLaughState:
+    budget: "LaughBudget"
+    blocked: bool
+    reason: str | None = None
+    kept_laugh: bool = False
+    suppressed_laugh: bool = False
+
+    def allow_laugh(self) -> bool:
+        if self.blocked or self.kept_laugh:
+            self.suppressed_laugh = True
+            return False
+        self.kept_laugh = True
+        return True
+
+    def finish(self, emitted_any: bool) -> None:
+        if emitted_any:
+            self.budget.last_turn_had_laugh = self.kept_laugh
+            if self.kept_laugh:
+                self.budget.last_laugh_turn = self.budget.turn_index
+                self.budget._laugh_times.append(float(self.budget.clock()))
+            self.budget.turn_index += 1
+            self.budget._turn_block_reason = None
+
+
+@dataclass
+class LaughBudget:
+    """Per-call laugh budget targeting natural 12-16% spoken laughter across Cartesia and Drama 3.
+
+    Enforces:
+    - Rolling window cap (`max_per_window=3` per `window_s=300.0` seconds).
+    - Cooldown gap (`min_turn_gap=3`: >= 2 laugh-free turns between laughs, never consecutive).
+    - Opening quiet (`min_turn_index=2`: blocks Turn 0 greeting and Turn 1 opening laughs).
+    - Max 1 laugh tag per reply (Cartesia `[laughter]` or Drama 3 `[laughs]`/`[chuckles]`/`[giggles]`).
+    - Hard suppression on setbacks, neutral short acknowledgments ('Right'/'Yeah'/'That's fair'),
+      closings/requests, serious BM moves/tones, and persistent suppression once the caller says
+      'too much' / 'dial it back'.
+    """
+
+    max_per_window: int = DEFAULT_LAUGH_MAX_PER_WINDOW
+    window_s: float = DEFAULT_LAUGH_WINDOW_S
+    min_turn_gap: int = DEFAULT_LAUGH_COOLDOWN_TURNS
+    min_turn_index: int = DEFAULT_LAUGH_MIN_TURN
+    clock: object = time.monotonic
+    turn_index: int = 0
+    last_turn_had_laugh: bool = False
+    last_laugh_turn: int | None = None
+    caller_suppressed: bool = False
+    _laugh_times: deque = field(default_factory=deque)
+    _turn_block_reason: str | None = None
+
+    def set_turn_context(
+        self,
+        *,
+        caller_text: str = "",
+        move: str | None = None,
+        top_tone: str | None = None,
+        friction_override: bool = False,
+        bad_news: bool = False,
+        closing_or_procedural: bool = False,
+    ) -> str | None:
+        if caller_text and is_caller_laugh_suppression(caller_text):
+            self.caller_suppressed = True
+        reason = laugh_block_reason(
+            caller_text=caller_text,
+            move=move,
+            top_tone=top_tone,
+            friction_override=friction_override,
+            bad_news=bad_news,
+            closing_or_procedural=closing_or_procedural,
+        )
+        if self.caller_suppressed and reason is None:
+            reason = "caller_suppressed"
+        self._turn_block_reason = reason
+        return reason
+
+    def clear_turn_context(self) -> None:
+        self._turn_block_reason = None
+
+    def _prune_window(self, now: float) -> None:
+        cutoff = now - max(0.0, float(self.window_s))
+        while self._laugh_times and self._laugh_times[0] <= cutoff:
+            self._laugh_times.popleft()
+
+    def begin_turn(self) -> _TurnLaughState:
+        now = float(self.clock())
+        self._prune_window(now)
+        gap = max(2, int(self.min_turn_gap))
+        reason = None
+        if self.caller_suppressed:
+            reason = "caller_suppressed"
+        elif self._turn_block_reason is not None:
+            reason = self._turn_block_reason
+        elif self.turn_index < max(0, int(self.min_turn_index)):
+            reason = "opening_turns"
+        elif self.last_turn_had_laugh:
+            reason = "consecutive"
+        elif self.last_laugh_turn is not None and (self.turn_index - self.last_laugh_turn) < gap:
+            reason = "cooldown"
+        elif self.max_per_window >= 0 and len(self._laugh_times) >= self.max_per_window:
+            reason = "window_cap"
+        return _TurnLaughState(budget=self, blocked=reason is not None, reason=reason)
+
+
+def is_explicit_parting_wish(text):
+    """True for parting wishes ('Have a good day.'), excluding interrogative or past-tense small-talk questions
+    ('did you', 'do you', 'are you', 'hope you had', or '?'-terminated sentences)."""
+    s = (text or "").strip()
+    if not s or not _PARTING_WISH_PHRASE.search(s):
+        return False
+    # Inspect the clause containing the phrase so "?'-terminated or small-talk questions never count as wind-down.
+    for clause in re.split(r"(?<=[.!?])\s+", s):
+        c = clause.strip()
+        if not c or not _PARTING_WISH_PHRASE.search(c):
+            continue
+        if c.endswith("?") or _SMALL_TALK_PARTING_EXCLUSION.search(c):
+            continue
+        return True
+    return False
+
+
+def is_ambiguous_early_farewell(
+    text,
+    *,
+    caller_turns,
+    elapsed_s,
+    window_s=EARLY_FAREWELL_WINDOW_S,
+    min_turns=EARLY_FAREWELL_MIN_TURNS,
+    max_words=EARLY_FAREWELL_MAX_WORDS,
+):
+    """True when a farewell looks like a short early-call STT hallucination ('Bye bye.' at 35s) needing confirmation."""
+    s = (text or "").strip()
+    if not s or not BYE.search(s):
+        return False
+    early = (float(elapsed_s) < float(window_s)) or (int(caller_turns) < int(min_turns))
+    if not early:
+        return False
+    words = re.findall(r"[A-Za-z0-9']+", s)
+    if len(words) > int(max_words) or _EXPLICIT_FAREWELL_PHRASE.search(s) or is_explicit_parting_wish(s):
+        return False
+    return True
+
+
+class FarewellGuard:
+    """Protects `GOODBYE` / `end_call` from early STT farewell hallucinations without slowing explicit goodbyes."""
+
+    def __init__(
+        self,
+        *,
+        window_s=EARLY_FAREWELL_WINDOW_S,
+        min_turns=EARLY_FAREWELL_MIN_TURNS,
+        max_words=EARLY_FAREWELL_MAX_WORDS,
+        clock=time.monotonic,
+        started_at=None,
+    ):
+        self.window_s = float(window_s)
+        self.min_turns = int(min_turns)
+        self.max_words = int(max_words)
+        self._clock = clock
+        self.started_at = float(self._clock()) if started_at is None else float(started_at)
+        self.pending_confirm_turn = None
+        self.wind_down_seen = False
+        self.confirmed = False
+
+    def evaluate(self, caller_text, *, caller_turns, elapsed_s=None):
+        """Return 'none' (not a farewell), 'confirm' (hold & check), or 'allow' (safe to say goodbye / end_call)."""
+        s = (caller_text or "").strip()
+        age = max(0.0, float(self._clock()) - self.started_at) if elapsed_s is None else float(elapsed_s)
+        turns = int(caller_turns)
+
+        if is_explicit_parting_wish(s):
+            self.wind_down_seen = True
+
+        if self.pending_confirm_turn is not None:
+            if turns <= self.pending_confirm_turn + 2:
+                if _NEGATIVE_CONFIRM.match(s) and not BYE.search(s):
+                    self.pending_confirm_turn = None
+                    return "none"
+                if BYE.search(s) or _AFFIRMATIVE_CONFIRM.match(s):
+                    self.pending_confirm_turn = None
+                    self.confirmed = True
+                    return "allow"
+            else:
+                self.pending_confirm_turn = None
+
+        if not BYE.search(s):
+            return "none"
+
+        if not self.wind_down_seen and is_ambiguous_early_farewell(
+            s,
+            caller_turns=turns,
+            elapsed_s=age,
+            window_s=self.window_s,
+            min_turns=self.min_turns,
+            max_words=self.max_words,
+        ):
+            self.pending_confirm_turn = turns
+            return "confirm"
+
+        self.confirmed = True
+        return "allow"
+
+    def should_end_call(self, caller_text, *, caller_turns, elapsed_s=None):
+        """True only when `end_call` is safe (confirmed or explicit/late farewell)."""
+        return self.evaluate(caller_text, caller_turns=caller_turns, elapsed_s=elapsed_s) == "allow"
 
 
 def _draw(seed, weights):
@@ -125,10 +467,21 @@ def size_note(caller, seed):
     return BANDS[b]
 
 
-def turn_note(caller, seed, cfg):
+def turn_note(caller, seed, cfg, *, farewell_guard=None, caller_turns=None, elapsed_s=None):
     """The system note that goes right after the caller's line this turn, or None."""
-    if cfg["GOODBYE_NOTE"] and BYE.search(caller or ""):
-        return GOODBYE
+    if cfg["GOODBYE_NOTE"]:
+        if farewell_guard is not None and cfg.get("EARLY_FAREWELL_GUARD", True):
+            verdict = farewell_guard.evaluate(
+                caller or "",
+                caller_turns=1 if caller_turns is None else caller_turns,
+                elapsed_s=elapsed_s,
+            )
+            if verdict == "allow":
+                return GOODBYE
+            if verdict == "confirm":
+                return GOODBYE_CONFIRM
+        elif BYE.search(caller or ""):
+            return GOODBYE
     return size_note(caller, seed) if cfg["SIZE_NOTE"] else None
 
 
@@ -186,9 +539,12 @@ class TtsSanitizer:
     keeping Cartesia's [laughter] when keep_laughter=True, or allowlisted Fish Audio Drama 3 vocal cues when
     keep_stage_tags=True. Feed chunks with feed(s) and finish with flush()."""
 
-    def __init__(self, *, keep_laughter=False, keep_stage_tags=False):
+    def __init__(self, *, keep_laughter=False, keep_stage_tags=False, laugh_budget=None):
         self.keep_laughter = keep_laughter
         self.keep_stage_tags = keep_stage_tags
+        self.laugh_budget = laugh_budget
+        self._laugh_turn = laugh_budget.begin_turn() if laugh_budget is not None else None
+        self._finished = False
         self._buf = ""
         self._think_end = None
         self._line_start = True
@@ -326,9 +682,14 @@ class TtsSanitizer:
                 if self.keep_stage_tags:
                     mapped = DRAMA3_STAGE_TAGS.get(tag.lower())
                     if mapped:
-                        self._emit(mapped, out)
+                        if mapped in DRAMA3_LAUGH_TAGS and self._laugh_turn is not None:
+                            if self._laugh_turn.allow_laugh():
+                                self._emit(mapped, out)
+                        else:
+                            self._emit(mapped, out)
                 elif self.keep_laughter and tag.lower() == "laughter":
-                    self._emit("[laughter]", out)
+                    if self._laugh_turn is None or self._laugh_turn.allow_laugh():
+                        self._emit("[laughter]", out)
                 self._buf = self._buf[end + 1:]
                 continue
 
@@ -415,21 +776,38 @@ class TtsSanitizer:
     def flush(self):
         out = self._step(flushing=True)
         self._sep = ""
+        if self._laugh_turn is not None and not self._finished:
+            self._finished = True
+            self._laugh_turn.finish(emitted_any=bool(self._prev))
         return out
 
 
-def sanitize_tts(text, *, keep_laughter=False, keep_stage_tags=False):
+def sanitize_tts(text, *, keep_laughter=False, keep_stage_tags=False, laugh_budget=None):
     """Clean one complete string for TTS using the exact same rules as streaming TtsSanitizer."""
-    cleaner = TtsSanitizer(keep_laughter=keep_laughter, keep_stage_tags=keep_stage_tags)
+    cleaner = TtsSanitizer(keep_laughter=keep_laughter, keep_stage_tags=keep_stage_tags, laugh_budget=laugh_budget)
     return cleaner.feed(text or "") + cleaner.flush()
+
+
+def _proactive_reply_blocked(session):
+    """True while the caller is actively speaking or a paused speech handle is pending."""
+    if getattr(session, "user_state", None) == "speaking":
+        return True
+    activity = getattr(session, "_activity", None)
+    return activity is not None and getattr(activity, "_paused_speech", None) is not None
 
 
 def nudge(session, said, log, hang_up):
     """Into a stretch of quiet: QUIET[said["n"]] (NEXT_WORD, then CHECK_IN, then GIVE_UP and hang_up() once it has
     played). said: {"n": prompts since the caller last spoke, "heard": whether the caller has spoken, "nudge_ids": set
-    of assistant message ids from nudges so later LLM turns drop them}. Nothing before the caller has spoken or while
-    the session is closing; a closing session's refusal is logged as info, not raised. -> the prompt asked for, or None."""
-    if not said.get("heard", True) or said["n"] >= len(QUIET) or session._is_closing():
+    of assistant message ids from nudges so later LLM turns drop them}. Nothing before the caller has spoken, while the
+    caller is actively speaking / paused-speech is pending, or while the session is closing; a closing session's refusal
+    is logged as info, not raised. -> the prompt asked for, or None."""
+    if (
+        not said.get("heard", True)
+        or said["n"] >= len(QUIET)
+        or session._is_closing()
+        or _proactive_reply_blocked(session)
+    ):
         return None
     prompt = QUIET[said["n"]]
     try:
@@ -460,10 +838,14 @@ DEFAULTS = {
     "MODEL_TEMPERATURE": "0.9", "MODEL_MAX_TOKENS": "256",
     "MODEL_EXTRA_BODY": '{"chat_template_kwargs": {"enable_thinking": false}}',
     "STT_PROVIDER": "local", "STT_MODEL": "", "STT_LANGUAGE": "", "STT_BASE_URL": "", "STT_API_KEY": "",
+    "STT_ENDPOINTING_MS": "150",
     "TTS_PROVIDER": "local", "TTS_MODEL": "", "TTS_VOICE": "", "TTS_BASE_URL": "", "TTS_API_KEY": "",
     "TTS_FORM": "json", "TTS_SAMPLE_RATE": "24000", "TTS_STAGE_TAGS": "",
     "PROMPT_FILE": "", "SPEECH_SECTION": "0", "SIZE_NOTE": "1", "HELLO_NOTE": "1", "GOODBYE_NOTE": "1",
-    "SILENCE_NUDGE_S": "8",
+    "SILENCE_NUDGE_S": "12",
+    "TURN_HOLD": "1", "TURN_HOLD_MIN_S": "0.55", "TURN_HOLD_MAX_S": "1.50", "TURN_HOLD_THRESHOLD": "0.055",
+    "BACKGROUND_GATE": "1", "BACKGROUND_GATE_MARGIN_DB": "6", "BACKGROUND_GATE_LISTEN_MARGIN_DB": "14",
+    "WORDS_PAUSE": "1", "LAUGH_BUDGET": "1", "EARLY_FAREWELL_GUARD": "1",
 }
 CHOICES = {"STT_PROVIDER": ("local", "deepgram", "openai", "openai-compatible"),
            "TTS_PROVIDER": ("local", "cartesia", "elevenlabs", "openai", "openai-compatible"), "TTS_FORM": ("json", "form"),
@@ -472,7 +854,8 @@ CHOICES = {"STT_PROVIDER": ("local", "deepgram", "openai", "openai-compatible"),
 LOCAL_URL = {"STT": "http://127.0.0.1:8301/v1", "TTS": "http://127.0.0.1:8301"}
 KEYS = {"deepgram": "DEEPGRAM_API_KEY", "openai": "OPENAI_API_KEY", "cartesia": "CARTESIA_API_KEY",
         "elevenlabs": "ELEVEN_API_KEY"}
-FLAGS = ("SPEECH_SECTION", "SIZE_NOTE", "HELLO_NOTE", "GOODBYE_NOTE")
+FLAGS = ("SPEECH_SECTION", "SIZE_NOTE", "HELLO_NOTE", "GOODBYE_NOTE",
+         "TURN_HOLD", "BACKGROUND_GATE", "WORDS_PAUSE", "LAUGH_BUDGET", "EARLY_FAREWELL_GUARD")
 
 
 def config(env):
@@ -505,6 +888,31 @@ def config(env):
         raise ValueError(f"MODEL_EXTRA_BODY is not valid JSON: {e}") from None
     cfg["TTS_SAMPLE_RATE"] = int(cfg["TTS_SAMPLE_RATE"])
     cfg["SILENCE_NUDGE_S"] = float(cfg["SILENCE_NUDGE_S"])
+    try:
+        ep_ms = int(cfg["STT_ENDPOINTING_MS"])
+    except ValueError:
+        raise ValueError(f"STT_ENDPOINTING_MS={cfg['STT_ENDPOINTING_MS']!r}: must be an integer between 100 and 2000") from None
+    if not (100 <= ep_ms <= 2000):
+        raise ValueError(f"STT_ENDPOINTING_MS={ep_ms}: must be between 100 and 2000")
+    cfg["STT_ENDPOINTING_MS"] = ep_ms
+    for name, lo, hi in (
+        ("TURN_HOLD_MIN_S", 0.1, 5.0),
+        ("TURN_HOLD_MAX_S", 0.2, 10.0),
+        ("TURN_HOLD_THRESHOLD", 0.0, 1.0),
+        ("BACKGROUND_GATE_MARGIN_DB", 3.0, 20.0),
+        ("BACKGROUND_GATE_LISTEN_MARGIN_DB", 6.0, 20.0),
+    ):
+        try:
+            val = float(cfg[name])
+        except ValueError:
+            raise ValueError(f"{name}={cfg[name]!r}: must be a number between {lo} and {hi}") from None
+        if not (lo <= val <= hi):
+            raise ValueError(f"{name}={val}: must be between {lo} and {hi}")
+        cfg[name] = val
+    if cfg["TURN_HOLD_MAX_S"] < cfg["TURN_HOLD_MIN_S"]:
+        raise ValueError(
+            f"TURN_HOLD_MAX_S={cfg['TURN_HOLD_MAX_S']} must be >= TURN_HOLD_MIN_S={cfg['TURN_HOLD_MIN_S']}"
+        )
     return cfg
 
 
