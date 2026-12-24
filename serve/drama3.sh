@@ -19,28 +19,49 @@ case "$low" in
 esac
 
 venv="${DRAMA3_VENV:-$HOME/.cache/open-cascade/drama3-venv}"
-if [ ! -x "$venv/bin/sgl-omni" ] || [ ! -x "$venv/bin/python" ]; then
+stamp="$venv/.drama3-deps-v2"
+if [ ! -x "$venv/bin/sgl-omni" ] || [ ! -x "$venv/bin/python" ] || [ ! -f "$stamp" ]; then
   mkdir -p "$(dirname "$venv")"
   tmp="${venv}.tmp.$$"
   trap 'rm -rf "$tmp"' EXIT INT TERM HUP
-  uv venv --relocatable --python 3.12 "$tmp"
+  # Use uv's managed Python 3.12 so Python.h headers are always present for sdist builds (e.g. cdifflib) and Triton JIT
+  uv venv --relocatable --managed-python --python 3.12 "$tmp"
   uv pip install --python "$tmp/bin/python" "sglang-omni==0.3.0" "sglang==1.0.0" "soundfile" "scipy"
   # descript-audiotools pins protobuf<3.20 while sglang 1.0 requires protobuf>=6.33.5; install codec deps cleanly with --no-deps
   uv pip install --python "$tmp/bin/python" --no-deps "descript-audiotools==0.7.2" "descript-audio-codec==1.0.0"
-  uv pip install --python "$tmp/bin/python" "argbind" "audioread" "einops" "flatten-dict" "julius" "markdown2" "matplotlib" "pystoi" "randomname" "rich" "tensorboard"
+  uv pip install --python "$tmp/bin/python" \
+    "argbind" "audioread" "einops" "ffmpy" "flatten-dict" "importlib-resources" \
+    "julius" "markdown2" "matplotlib" "pyloudnorm" "pystoi" "randomname" "rich" \
+    "tensorboard" "torch-stoi"
   # Only install torchaudio if not already provided by sglang, and pin with --no-deps so torch CUDA ABI is never altered
   if ! "$tmp/bin/python" -c 'import torchaudio' >/dev/null 2>&1; then
     torch_ver=$("$tmp/bin/python" -c 'import torch; print(torch.__version__.split("+")[0])')
     uv pip install --python "$tmp/bin/python" --no-deps "torchaudio==$torch_ver" || \
       uv pip install --python "$tmp/bin/python" --no-deps "torchaudio"
   fi
-  if [ ! -x "$venv/bin/sgl-omni" ]; then
+  "$tmp/bin/python" -c 'import sglang_omni, dac, audiotools, ffmpy, importlib_resources, pyloudnorm, torch_stoi'
+  : > "$tmp/.drama3-deps-v2"
+  if [ ! -x "$venv/bin/sgl-omni" ] || [ ! -x "$venv/bin/python" ] || [ ! -f "$stamp" ]; then
     rm -rf "$venv"
     mv "$tmp" "$venv"
   else
     rm -rf "$tmp"
   fi
   trap - EXIT INT TERM HUP
+fi
+
+extra_path="$venv/bin"
+for cuda_bin in "$venv"/lib/python*/site-packages/nvidia/*/bin; do
+  if [ -d "$cuda_bin" ]; then
+    extra_path="${extra_path}:${cuda_bin}"
+  fi
+done
+if [ -d "/usr/local/cuda/bin" ]; then
+  extra_path="${extra_path}:/usr/local/cuda/bin"
+fi
+export PATH="${extra_path}${PATH:+:$PATH}"
+if [ -z "${CUDA_HOME:-}" ] && [ -d "/usr/local/cuda" ]; then
+  export CUDA_HOME="/usr/local/cuda"
 fi
 
 set -- --model-path "$model" --host "${HOST:-127.0.0.1}" --port "$port"
