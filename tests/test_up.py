@@ -344,8 +344,85 @@ def test_drama3_sh_uses_relocatable_venv_and_speech_sh_skips_bad_drama3_spawn():
     d3_text = (REPO / "serve" / "drama3.sh").read_text()
     assert "--relocatable" in d3_text
     assert 'exec "$venv/bin/python" "$venv/bin/sgl-omni" serve' in d3_text
+    for pkg in ("ffmpy", "importlib-resources", "pyloudnorm", "torch-stoi"):
+        assert f'"{pkg}"' in d3_text
+    assert "--no-deps" in d3_text and "descript-audiotools==0.7.2" in d3_text and "descript-audio-codec==1.0.0" in d3_text
+    assert "import sglang_omni, dac, audiotools, ffmpy, importlib_resources, pyloudnorm, torch_stoi" in d3_text
+    assert ".drama3-deps-v2" in d3_text
     sp_text = (REPO / "serve" / "speech.sh").read_text()
     assert "--tts=*" in sp_text and "cleanup_drama3" in sp_text
     up_text = (REPO / "up.sh").read_text()
     assert "DRAMA3_URL" in up_text and "DRAMA3_VENV" in up_text and "DRAMA3_PORT" in up_text
     assert "using configured DRAMA3_URL" in up_text
+
+
+def test_drama3_sh_exports_venv_and_cuda_bin_on_path_and_self_heals(tmp_path):
+    """serve/drama3.sh prepends $venv/bin and nvidia/*/bin to PATH before exec and rebuilds unstamped cached venvs."""
+    venv = tmp_path / "drama3-venv"
+    (venv / "bin").mkdir(parents=True)
+    cuda_bin = venv / "lib" / "python3.12" / "site-packages" / "nvidia" / "cu13" / "bin"
+    cuda_bin.mkdir(parents=True)
+
+    stub_py = venv / "bin" / "python"
+    stub_py.write_text('#!/bin/sh\nprintf "PATH=%s\\nARGS=%s\\n" "$PATH" "$*"\n')
+    stub_py.chmod(0o755)
+    stub_omni = venv / "bin" / "sgl-omni"
+    stub_omni.write_text("#!/bin/sh\nexit 0\n")
+    stub_omni.chmod(0o755)
+    (venv / ".drama3-deps-v2").write_text("")
+
+    # 1) Stamped cached venv: skips uv and prepends $venv/bin + nvidia/*/bin onto PATH before exec
+    r_ok = subprocess.run(
+        ["sh", str(REPO / "serve" / "drama3.sh"), "drama3", "8302"],
+        capture_output=True, text=True, timeout=15,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "DRAMA3_VENV": str(venv)},
+    )
+    assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+    lines = dict(line.split("=", 1) for line in r_ok.stdout.strip().splitlines())
+    path_parts = lines["PATH"].split(":")
+    assert path_parts[0] == str(venv / "bin")
+    assert str(cuda_bin) in path_parts
+    assert f"{stub_omni} serve --model-path fishaudio/drama-3 --host 127.0.0.1 --port 8302" == lines["ARGS"]
+
+    # 2) Unstamped cached venv (e.g. broken PR #5 venv): triggers rebuild, runs import check, writes stamp, exports PATH
+    (venv / ".drama3-deps-v2").unlink()
+    uv_bin_dir = tmp_path / "uvbin"
+    uv_bin_dir.mkdir()
+    uv_log = tmp_path / "uv.log"
+    fake_uv = uv_bin_dir / "uv"
+    fake_uv.write_text(
+        "#!/bin/sh\n"
+        "set -eu\n"
+        f'printf "%s\\n" "$*" >> "{uv_log}"\n'
+        'if [ "$1" = "venv" ]; then\n'
+        '  eval "target=\\${$#}"\n'
+        '  mkdir -p "$target/bin" "$target/lib/python3.12/site-packages/nvidia/cu13/bin"\n'
+        '  cat > "$target/bin/python" <<\'EOF\'\n'
+        '#!/bin/sh\n'
+        'if [ "${1:-}" = "-c" ]; then\n'
+        '  exit 0\n'
+        'fi\n'
+        'printf "HEALED=1\\nPATH=%s\\nARGS=%s\\n" "$PATH" "$*"\n'
+        'EOF\n'
+        '  chmod 755 "$target/bin/python"\n'
+        '  printf "#!/bin/sh\\nexit 0\\n" > "$target/bin/sgl-omni"\n'
+        '  chmod 755 "$target/bin/sgl-omni"\n'
+        "fi\n"
+    )
+    fake_uv.chmod(0o755)
+
+    r_heal = subprocess.run(
+        ["sh", str(REPO / "serve" / "drama3.sh"), "drama3", "8302"],
+        capture_output=True, text=True, timeout=15,
+        env={"PATH": f"{uv_bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path), "DRAMA3_VENV": str(venv)},
+    )
+    assert r_heal.returncode == 0, r_heal.stdout + r_heal.stderr
+    assert (venv / ".drama3-deps-v2").is_file()
+    heal_lines = dict(line.split("=", 1) for line in r_heal.stdout.strip().splitlines())
+    assert heal_lines["HEALED"] == "1"
+    heal_path = heal_lines["PATH"].split(":")
+    assert heal_path[0] == str(venv / "bin")
+    assert str(cuda_bin) in heal_path
+    uv_calls = uv_log.read_text()
+    assert "venv --relocatable --managed-python --python 3.12" in uv_calls
+    assert "ffmpy" in uv_calls and "importlib-resources" in uv_calls and "pyloudnorm" in uv_calls and "torch-stoi" in uv_calls
